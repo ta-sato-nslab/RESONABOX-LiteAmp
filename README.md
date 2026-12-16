@@ -1,2 +1,23 @@
 # RESONABOX-LiteAmp
-n-s-lab's Resonaboxapps
+
+NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App として再構成したプロジェクトです。
+
+## 構成
+| パス | 内容 |
+|---|---|
+| `projects/liteamp-box` | Box App 本体（UI・操作・2ch 切替・LED 連動） |
+| `projects/liteamp-pre` | Pre モジュール（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
+| `projects/liteamp-post` | Post モジュール（Cab 補正 / COLOR / Analog Delay / Output / Mute） |
+| `library/nam/liteamp` | LiteAmp NAM モデル 7 種 |
+| `library/ir/liteamp` | Cab IR 3 種（Rock / Straight / Vintage） |
+| `library/rpk/custom` | ビルド済み `.rpk` |
+| `scripts` | 起動 / 純正 App 復帰 / Pre・Post 更新 |
+| `docs/liteamp-box-spec.md` | 仕様と実機検証結果 |
+
+## 使い方（Creator Lab / `resona-lab` 必須、FW v1.06 で確認）
+1. NAM 24〜30、IR 28〜30 に付属モデルを取り込み、Preset 49 に LiteAmp Pre、Preset 50 に LiteAmp Post を入れる
+2. `scripts/use-liteamp.ps1` で Box App を起動
+3. 純正 App に戻す: `scripts/use-factory.ps1`
+4. Pre / Post を更新: `scripts/update-liteamp-post.ps1 pre|post`
+
+詳細は [docs/liteamp-box-spec.md](docs/liteamp-box-spec.md) を参照。`ResonaLab/` 本体と実機バックアップは含みません。

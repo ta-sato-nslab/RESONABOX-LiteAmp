@@ -1,0 +1,37 @@
+﻿# LiteAmp 関連のみ管理する（許可リスト方式）
+/*
+!/.gitignore
+!/README.md
+!/docs/
+/docs/*
+!/docs/liteamp-box-spec.md
+!/scripts/
+/scripts/*
+!/scripts/update-liteamp-post.ps1
+!/scripts/use-liteamp.ps1
+!/scripts/use-factory.ps1
+!/projects/
+/projects/*
+!/projects/liteamp-pre/
+!/projects/liteamp-post/
+!/projects/liteamp-box/
+!/library/
+/library/*
+!/library/nam/
+/library/nam/*
+!/library/nam/liteamp/
+!/library/ir/
+/library/ir/*
+!/library/ir/liteamp/
+!/library/rpk/
+/library/rpk/*
+!/library/rpk/custom/
+/library/rpk/custom/*
+!/library/rpk/custom/LiteAmp-*.rpk
+
+# ビルド生成物（rpk配布物は library/rpk/custom に別途置く）
+build/
+*.o
+*.obj
+*.exe
+*.dll

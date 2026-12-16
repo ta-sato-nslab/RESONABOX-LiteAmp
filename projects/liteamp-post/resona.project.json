@@ -1,0 +1,10 @@
+{
+  "name": "LiteAmp Post",
+  "id": "org.nslab.liteamp-post",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "LiteAmp post-Cab stage: IR level compensation, bidirectional COLOR EQ, 1-knob Analog Delay, Safety Trim, and Output Gain",
+  "sources": [
+    "src/main.cpp"
+  ]
+}
