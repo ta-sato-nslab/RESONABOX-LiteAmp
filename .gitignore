@@ -5,6 +5,7 @@
 !/docs/
 /docs/*
 !/docs/liteamp-box-spec.md
+!/docs/liteamp-tuner-plan.md
 !/scripts/
 /scripts/*
 !/scripts/update-liteamp-post.ps1
@@ -35,3 +36,4 @@ build/
 *.obj
 *.exe
 *.dll
+
