@@ -8,6 +8,7 @@ NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX �
 | `projects/liteamp-box` | Box App 本体（UI・操作・2ch 切替・LED 連動） |
 | `projects/liteamp-pre` | Pre モジュール（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
 | `projects/liteamp-post` | Post モジュール（Cab 補正 / COLOR / Analog Delay / Output / Mute） |
+| `projects/liteamp-tuner` | クロマチック・チューナーの試作用 DSP モジュール |
 | `library/nam/liteamp` | LiteAmp NAM モデル 7 種 |
 | `library/ir/liteamp` | Cab IR 3 種（Rock / Straight / Vintage） |
 | `library/rpk/custom` | ビルド済み `.rpk` |
@@ -21,3 +22,7 @@ NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX �
 4. Pre / Post を更新: `scripts/update-liteamp-post.ps1 pre|post`
 
 詳細は [docs/liteamp-box-spec.md](docs/liteamp-box-spec.md) を参照。`ResonaLab/` 本体と実機バックアップは含みません。
+
+LiteAmp 1.2.0 は、2基の NAM を常駐できる場合はそれを優先し、チャンネルの切り替えに短いフェードを使います。Enc2 長押しはギター出力のミュートです。新しいフェードには LiteAmp Pre 1.1.0 を使用します。
+
+実装変更後は [`scripts/deploy-liteamp.ps1`](scripts/deploy-liteamp.ps1) で、PC テスト、プリセットの退避、実機導入、更新対象外プリセットと音声グラフの確認まで行います。導入後の再照合は `-Action Verify`、NAM の数と DSP 負荷の取得は `-Action Measure` を使います。
