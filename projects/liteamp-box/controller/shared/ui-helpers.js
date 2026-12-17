@@ -1,5 +1,5 @@
 import { openDevice } from './device.js';
-import { EQ_FIELDS, MATCH_PHASES, formatEqValue } from './protocol.js';
+import { EQ_FIELDS, MATCH_PHASES, formatEqValue, outputPermilleToDb } from './protocol.js';
 import { target } from './target.js';
 
 export function paintRange(el) {
@@ -79,6 +79,12 @@ export function matchStatusText(st) {
   if (idx === 1 || idx === 3) {
     const base = st.matchTargetCh === 1 ? 'CH A base -> CH B' : 'CH B base -> CH A';
     return `${MATCH_PHASES[idx]} (${base})`;
+  }
+  if (idx === 5 && st.matchRecValid && st.matchRecPermille != null) {
+    const chLabel = st.matchTargetCh === 1 ? 'CH B' : 'CH A';
+    const recDb = outputPermilleToDb(st.matchRecPermille);
+    const sign = recDb >= 0 ? '+' : '';
+    return `${MATCH_PHASES[idx]} · Rec ${chLabel} OUTPUT: ~${sign}${recDb.toFixed(1)} dB`;
   }
   return MATCH_PHASES[idx];
 }

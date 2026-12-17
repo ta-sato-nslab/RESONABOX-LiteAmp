@@ -126,7 +126,7 @@ struct State {
     float eq_mix;
     bool eq_dirty;
     int match_record;
-    float match_energy[2];
+    double match_energy[2];
     uint32_t match_samples[2];
     float match_db[2], match_gain, sample_rate;
     float color_param, delay_param, output_db_param, cab_mode_param, mute_param;
@@ -248,34 +248,41 @@ static void apply_param(State &st, uint32_t idx, float val)
     if (idx == P_MATCH_COMMAND) {
         const int cmd = (int)(val + 0.5f);
         if (cmd == 0 || cmd == 5) st.match_record = -1;
-        if (cmd == 1 || cmd == 2) {
-            st.match_record = cmd - 1;
-            st.match_energy[cmd-1] = 0;
-            st.match_samples[cmd-1] = 0;
+        if (cmd == 1) {
+            st.match_db[0] = st.match_db[1] = 0.0f;
+            st.match_energy[0] = st.match_energy[1] = 0.0;
+            st.match_samples[0] = st.match_samples[1] = 0u;
+            st.match_record = 0;
+        }
+        if (cmd == 2) {
+            st.match_record = 1;
+            st.match_energy[1] = 0.0;
+            st.match_samples[1] = 0u;
         }
         if (cmd == 3 || cmd == 6) {
             st.match_record = -1;
             const uint32_t minimum = (uint32_t)(st.sample_rate * 0.3f);
-            if (st.match_samples[0] >= minimum && st.match_samples[1] >= minimum) {
+            if (st.match_samples[0] >= minimum && st.match_samples[1] >= minimum &&
+                st.match_energy[0] > 1.0e-18 && st.match_energy[1] > 1.0e-18) {
                 const float ratio = (float)((st.match_energy[0] / st.match_samples[0]) /
                                             (st.match_energy[1] / st.match_samples[1]));
                 const float diff = 3.01029996f * resona_log2f(ratio);
                 if (cmd == 3) {
                     // A 基準で B を調整
                     st.match_db[0] = 0.0f;
-                    st.match_db[1] = clampf(diff, -18.0f, 18.0f);
+                    st.match_db[1] = clampf(diff, -24.0f, 24.0f);
                 } else {
                     // B 基準で A を調整
-                    st.match_db[0] = clampf(-diff, -18.0f, 18.0f);
+                    st.match_db[0] = clampf(-diff, -24.0f, 24.0f);
                     st.match_db[1] = 0.0f;
                 }
             }
         }
         if (cmd == 4) {
             st.match_record = -1;
-            st.match_db[0] = st.match_db[1] = 0;
-            st.match_samples[0] = st.match_samples[1] = 0;
-            st.match_energy[0] = st.match_energy[1] = 0;
+            st.match_db[0] = st.match_db[1] = 0.0f;
+            st.match_samples[0] = st.match_samples[1] = 0u;
+            st.match_energy[0] = st.match_energy[1] = 0.0;
         }
     }
     switch (idx) {
@@ -408,20 +415,19 @@ float get_param(const void *s, uint32_t index)
     }
 }
 
-// Energy is taken before mute and match attenuation.
-static void finish_match(State &st, uint32_t frames, float energy)
+// 演奏検出ゲートはトリム・出力ゲイン適用前の raw_energy (-70 dBFS 相当) で判定し、
+// 音量差比較用の実効エネルギーは出力ゲイン・Cabトリム適用後の energy (mute/match 前) を積算する。
+static void finish_match(State &st, uint32_t frames, float raw_energy, double energy)
 {
     const int channel = st.params[P_MATCH_CHANNEL] >= 0.5f ? 1 : 0;
     if (st.match_record == channel) {
-        // -60 dBFS RMS gate, evaluated per block.
         const uint32_t limit = (uint32_t)(st.sample_rate * 30.0f);
         if (frames && st.match_samples[st.match_record] < limit &&
-            energy >= (float)frames * 1.0e-6f) {
+            raw_energy >= (float)frames * 1.0e-7f && energy > 0.0) {
             st.match_energy[st.match_record] += energy;
             st.match_samples[st.match_record] += frames;
         }
     }
-
 }
 
 void process(void *s, const float *const *inputs, float *const *outputs, uint32_t frames)
@@ -503,7 +509,8 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
     const bool capture = st.match_record == st.active_lane;
     const float match_target = db_to_lin(st.match_db[st.active_lane]);
     const float match_step = 1.0f - resona_expf(-1.0f / (0.025f * st.sample_rate));
-    float capture_energy = 0;
+    float raw_energy = 0.0f;
+    double capture_energy = 0.0;
     uint32_t norm[2], ping[2];
     float tone[2];
     for (int ch = 0; ch < 2; ++ch) {
@@ -559,18 +566,20 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
         st.mute_gain += 0.01f*(st.mute_gain_target-st.mute_gain);
         st.match_gain += match_step * (match_target - st.match_gain);
         float gain = st.trim_gain * st.output_gain;
+        float raw = clampf(dry + wet, -8.0f, 8.0f);
         if (capture) {
-            float v = clampf((dry+wet)*gain, -8, 8);
-            capture_energy += v*v;
+            float v = clampf(raw * gain, -8.0f, 8.0f);
+            raw_energy += raw * raw;
+            capture_energy += (double)v * (double)v;
         }
-        out[i] = clampf(((dry+wet)*gain*st.match_gain + tail)*st.mute_gain, -8, 8);
+        out[i] = clampf((raw * gain * st.match_gain + tail) * st.mute_gain, -8, 8);
     }
-    finish_match(st, frames, capture_energy);
+    finish_match(st, frames, raw_energy, capture_energy);
 }
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-box.fx.post", "LiteAmp Post", "1.0.0",
+    "org.nslab.liteamp-box.fx.post", "LiteAmp Post", "1.1.0",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,

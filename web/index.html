@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo">LITEAMP</div>
-        <div class="brand-sub">UTILITY v1.0.0 · RESONA BOX</div>
+        <div class="brand-sub">UTILITY v1.1.0 · RESONA BOX</div>
       </div>
 
       <div class="conn-controls">
@@ -84,35 +84,8 @@
         <div class="action-group">
           <button id="btnCopyAtoB" class="btn ghost" data-i18n="tone.copyAB">A → B コピー</button>
           <button id="btnCopyBtoA" class="btn ghost" data-i18n="tone.copyBA">B → A コピー</button>
-          <button id="btnToggleMatchPanel" class="btn ghost" data-i18n="tone.matchToggle">Auto Gain Match ▾</button>
         </div>
       </div>
-
-      <!-- Auto Gain Match Panel -->
-      <section id="gainMatchPanel" class="card match-panel hidden">
-        <div class="card-head">
-          <h3 data-i18n="match.title">AUTO GAIN MATCH（基準チャンネルを選んで本体処理を連動実行）</h3>
-          <button id="btnMatchClose" class="btn tiny ghost" data-i18n="match.close">閉じる</button>
-        </div>
-        <p class="hint" data-i18n="match.hint">
-          本体の Gain Match シーケンス（CH A 演奏 → CH B 演奏）を呼び出します。調整したい基準を選んでください。
-        </p>
-        <div class="match-actions">
-          <button id="btnMatchBtoA" class="btn primary" data-i18n="match.bToA">A を基準に B の Output を合わせる</button>
-          <button id="btnMatchAtoB" class="btn primary" data-i18n="match.aToB">B を基準に A の Output を合わせる</button>
-          <button id="btnMatchCancel" class="btn danger hidden" data-i18n="match.cancel">中断 (Cancel)</button>
-          <button id="btnMatchClear" class="btn ghost" data-i18n="match.clear">本体トリム解除 (Clear)</button>
-        </div>
-        <div class="form-row match-audio-row">
-          <label class="toggle">
-            <input type="checkbox" id="matchUseUsbAudio" checked>
-            <span data-i18n="match.useUsbAudio">USB オーディオ計測を併用し、対象 CH の OUTPUT 設定値を直接調整する</span>
-          </label>
-          <select id="audioInSelect" class="sel small" data-i18n-title="match.audioInTitle" title="USB オーディオ録音入力 (RESONA BOX)"></select>
-          <button id="btnRefreshAudio" class="btn tiny ghost" data-i18n="match.refreshAudio">入力更新</button>
-        </div>
-        <div id="matchStatusBox" class="stats-bar hidden"></div>
-      </section>
 
       <div class="dual-grid">
         <section id="panelCh0" class="card ch-card active-ch">

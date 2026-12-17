@@ -126,6 +126,48 @@ int main()
     for (int i = 0; i < 480; ++i) {
         if (resona_fabsf(output[i]) > 1e-4f) return 14;
     }
+
+    // 小音量チャンネル (Vintage -12 dB + OUTPUT -20 dB) の計測・±24 dB クランプ・StartA リセット検証
+    State gm = {};
+    init(&gm, nullptr);
+    apply_param(gm, P_CAB_MODE, 2.0f);
+    apply_param(gm, P_OUTPUT, 0.0f);
+    reset(&gm);
+    for (int i = 0; i < 480; ++i) input[i] = 0.2f * resona_sinf(2.0f * RESONA_PI * 1000.0f * (float)i / 48000.0f);
+    apply_param(gm, P_MATCH_CHANNEL, 0.0f);
+    for (int b = 0; b < 6; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 1.0f);
+    for (int b = 0; b < 36; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 5.0f);
+    apply_param(gm, P_MATCH_CHANNEL, 1.0f);
+    apply_param(gm, P_OUTPUT, -20.0f);
+    for (int b = 0; b < 6; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 2.0f);
+    for (int b = 0; b < 36; ++b) process(&gm, inputs, outputs, 480);
+    if (gm.match_samples[1] < 14400u) return 15;
+    apply_param(gm, P_MATCH_COMMAND, 3.0f);
+    if (gm.match_db[1] < 19.5f || gm.match_db[1] > 20.5f) return 16;
+
+    // StartA 送信時に既存の match_db が 0 にクリアされること
+    apply_param(gm, P_MATCH_CHANNEL, 0.0f);
+    apply_param(gm, P_MATCH_COMMAND, 1.0f);
+    if (gm.match_db[0] != 0.0f || gm.match_db[1] != 0.0f) return 17;
+
+    // 30 dB 差の入力で +24.0 dB / -24.0 dB にクランプされること
+    apply_param(gm, P_OUTPUT, 0.0f);
+    for (int b = 0; b < 6; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 1.0f);
+    for (int b = 0; b < 36; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 5.0f);
+    apply_param(gm, P_MATCH_CHANNEL, 1.0f);
+    apply_param(gm, P_OUTPUT, -30.0f);
+    for (int b = 0; b < 6; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 2.0f);
+    for (int b = 0; b < 36; ++b) process(&gm, inputs, outputs, 480);
+    apply_param(gm, P_MATCH_COMMAND, 3.0f);
+    if (gm.match_db[1] < 23.9f || gm.match_db[1] > 24.1f) return 18;
+    apply_param(gm, P_MATCH_COMMAND, 6.0f);
+    if (gm.match_db[0] < -24.1f || gm.match_db[0] > -23.9f) return 19;
     return 0;
 }
 

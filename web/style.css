@@ -131,9 +131,6 @@ body {
   gap: 10px;
   margin-bottom: 12px;
 }
-.match-panel { margin-bottom: 12px; border-color: var(--accent); }
-.match-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-.match-audio-row { align-items: center; }
 .ab-switch, .seg-group { display: inline-flex; gap: 4px; background: #0e131b; padding: 3px; border-radius: 7px; border: 1px solid var(--border); }
 .ab-btn {
   background: transparent; color: var(--muted); border: none; border-radius: 5px;

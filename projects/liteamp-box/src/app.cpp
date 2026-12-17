@@ -39,9 +39,9 @@ static constexpr uint32_t kCabOff = 3u;
 static constexpr uint32_t kMaxModelSlots = 30u;
 static constexpr uint32_t kNumPresets = 16u;
 static constexpr uint32_t kPresetNameLen = 12u;
-static constexpr uint32_t kStoreMagic = 0x4C413130u;      // 'LA10'
+static constexpr uint32_t kStoreMagic = 0x4C413230u;      // 'LA20'
 static constexpr uint32_t kSlotMapMagic = 0x4C415331u;    // 'LAS1'
-static constexpr uint32_t kPresetBankMagic = 0x4C415031u; // 'LAP1'
+static constexpr uint32_t kPresetBankMagic = 0x4C415032u; // 'LAP2'
 static constexpr uint32_t kPresetBankOffset = 256u;
 static constexpr uint32_t kChBannerMs = 1000u;
 static constexpr uint32_t kTimerPoll = 1u;
@@ -154,8 +154,8 @@ static EqSelection eq_selection(uint8_t cursor)
 struct ChannelParams {
     uint8_t amp;          // 0..6
     int16_t gate_tenths;  // 0..800 (0 = OFF, 10..800 => 1.0..80.0 dB amount)
-    int16_t input_half;   // -48..+24 (-24.0..+12.0 dB in 0.5 dB steps)
-    uint8_t out_norm;     // 0..100 normalized OutputTaper position (80 = 0.0 dB)
+    int16_t input_tenths; // -240..+120 (-24.0..+12.0 dB in 0.1 dB steps)
+    uint16_t out_permille;// 0..1000 normalized OutputTaper position (800 = 0.0 dB)
     int8_t color_pct;     // -100..+100 %
     uint8_t delay_pct;    // 0..100 %
 };
@@ -248,6 +248,18 @@ struct AppState {
     uint8_t match_target_ch; // 1: A基準でB調整, 0: B基準でA調整
     uint32_t match_started;
     uint32_t match_signal_ms;
+    uint32_t match_out_sum[2];
+    uint32_t match_out_cnt[2];
+    bool match_trim_active;
+    bool match_rec_valid;
+    uint8_t match_rec_ch;
+    uint16_t match_rec_permille;
+    int16_t match_rec_delta_half;
+    bool match_result_view;
+    uint32_t enc2_last_turn_ms;
+    int8_t enc2_last_dir;
+    uint8_t enc2_focus_tag;
+    uint8_t enc2_streak;
     bool muted;
     int32_t block_frames; // 64, 128, 256
     int32_t midi_channel; // 0 = OMNI, 1..16
@@ -337,11 +349,12 @@ static void copy_label(char *dst, size_t cap, const char *src)
     dst[i] = '\0';
 }
 
-// Exact LiteAmp OutputTaper: maps normalized [0..100] -> [-96..+24] dB
-static float output_norm_to_db(uint8_t norm_pct)
+// Exact LiteAmp OutputTaper: maps normalized [0..1000] (0..100.0%) -> [-96..+24] dB
+static float output_permille_to_db(uint16_t permille)
 {
-    if (norm_pct == 0u) return -96.0f;
-    const float x = (float)norm_pct * 0.01f;
+    if (permille == 0u) return -96.0f;
+    if (permille >= 1000u) return 24.0f;
+    const float x = (float)permille * 0.001f;
     if (x <= 0.20f) {
         // Linear amplitude from -inf (-96) to -24 dB
         const float amp24 = resona_db_to_lin(-24.0f);
@@ -354,6 +367,41 @@ static float output_norm_to_db(uint8_t norm_pct)
         return -24.0f + (x - 0.20f) * 40.0f;  // 0.80 -> 0.0 dB
     }
     return (x - 0.80f) * 120.0f;              // 1.00 -> +24.0 dB
+}
+
+// Reverse OutputTaper: maps [-96..+24] dB back to normalized [0..1000]
+static uint16_t db_to_output_permille(float db)
+{
+    if (!(db == db) || db <= -95.5f) return 0u;
+    if (db >= 24.0f) return 1000u;
+    float x;
+    if (db < -24.0f) {
+        const float amp = resona_db_to_lin(db);
+        const float amp24 = resona_db_to_lin(-24.0f);
+        x = 0.20f * (amp / amp24);
+    } else if (db <= 0.0f) {
+        x = 0.20f + (db + 24.0f) / 40.0f;
+    } else {
+        x = 0.80f + db / 120.0f;
+    }
+    const int pm = (int)(x * 1000.0f + 0.5f);
+    return (uint16_t)clampi(pm, 0, 1000);
+}
+
+static void format_output_db(char *dst, size_t cap, uint16_t permille, bool with_unit)
+{
+    if (!dst || cap == 0u) return;
+    const float out_db = output_permille_to_db(permille);
+    if (permille == 0u || out_db <= -95.0f) {
+        snprintf(dst, cap, "-INF");
+        return;
+    }
+    const int out_t = (int)(out_db >= 0.0f ? (out_db * 10.0f + 0.5f) : (out_db * 10.0f - 0.5f));
+    const int out_a = out_t < 0 ? -out_t : out_t;
+    snprintf(dst, cap, "%s%d.%d%s",
+             out_t < 0 ? "-" : (out_t > 0 ? "+" : ""),
+             out_a / 10, out_a % 10,
+             with_unit ? " dB" : "");
 }
 
 static void set_toast(AppState *s, const char *msg, uint32_t dur_ms = 1200u)
@@ -372,18 +420,18 @@ static void set_defaults(PersistentStore &st)
 {
     st.magic = kStoreMagic;
     // CH A default: SonicDrive clean/crunch (same-head 2ch ready for 0ms instant switch!)
-    st.ch[0].amp = 5u;          // SonicDrive
-    st.ch[0].gate_tenths = 0;   // OFF
-    st.ch[0].input_half = -16;  // -8.0 dB (edge-of-breakup crunch)
-    st.ch[0].out_norm = 83u;    // +3.6 dB level compensation for clean/crunch
+    st.ch[0].amp = 5u;             // SonicDrive
+    st.ch[0].gate_tenths = 0;      // OFF
+    st.ch[0].input_tenths = -80;   // -8.0 dB (edge-of-breakup crunch)
+    st.ch[0].out_permille = 830u;  // +3.6 dB level compensation for clean/crunch
     st.ch[0].color_pct = 0;
     st.ch[0].delay_pct = 15u;
 
     // CH B default: SonicDrive high-gain lead
-    st.ch[1].amp = 5u;          // SonicDrive
-    st.ch[1].gate_tenths = 220; // -58.0 dB threshold
-    st.ch[1].input_half = 12;   // +6.0 dB (saturated lead)
-    st.ch[1].out_norm = 80u;    // 0.0 dB
+    st.ch[1].amp = 5u;             // SonicDrive
+    st.ch[1].gate_tenths = 220;    // -58.0 dB threshold
+    st.ch[1].input_tenths = 60;    // +6.0 dB (saturated lead)
+    st.ch[1].out_permille = 800u;  // 0.0 dB
     st.ch[1].color_pct = 25;
     st.ch[1].delay_pct = 35u;
 
@@ -401,8 +449,8 @@ static void sanitize_channel_params(ChannelParams &cp)
 {
     if (cp.amp >= kNumAmps) cp.amp = 5u;
     cp.gate_tenths = (int16_t)clampi(cp.gate_tenths, 0, 800);
-    cp.input_half = (int16_t)clampi(cp.input_half, -48, 24);
-    if (cp.out_norm > 100u) cp.out_norm = 80u;
+    cp.input_tenths = (int16_t)clampi(cp.input_tenths, -240, 120);
+    if (cp.out_permille > 1000u) cp.out_permille = 800u;
     cp.color_pct = (int8_t)clampi(cp.color_pct, -100, 100);
     if (cp.delay_pct > 100u) cp.delay_pct = 0u;
 }
@@ -665,7 +713,7 @@ static void set_pre_channel(const AppState *s, resona_effect_handle pre, const C
 {
     if (!pre) return;
     g_fx.param(pre, 0u, (float)cp.gate_tenths * 0.1f);
-    g_fx.param(pre, 1u, (float)cp.input_half * 0.5f);
+    g_fx.param(pre, 1u, (float)cp.input_tenths * 0.1f);
     const char *name = (s && cp.amp < kNumAmps) ? s->amp_display_name[cp.amp] : "";
     const bool is_bass = (cp.amp == 1u && (!name[0] || streq_ci(name, "GreatBasspre"))) ||
                          str_contains_ci(name, "bass");
@@ -684,17 +732,20 @@ static void push_post_channel_params(AppState *s)
     if (s->config_post) g_fx.param(s->h_post, kPostMatchChannel, (float)s->store.active_ch);
     g_fx.param(s->h_post, 0u, (float)cp.color_pct);
     g_fx.param(s->h_post, 1u, (float)cp.delay_pct);
-    g_fx.param(s->h_post, 2u, output_norm_to_db(cp.out_norm));
+    g_fx.param(s->h_post, 2u, output_permille_to_db(cp.out_permille));
 }
+
+static bool matching(const AppState *s);
+static int send_match(AppState *s, MatchCommand command);
 
 static bool config_bypass(const AppState *s)
 {
-    return s->in_menu && s->store.config.bypass && !s->muted;
+    return s->in_menu && !matching(s) && s->store.config.bypass && !s->muted;
 }
 
 static void push_post_mute(AppState *s)
 {
-    if (s->h_post) g_fx.param(s->h_post, 4u, (s->muted || s->in_menu) ? 1.0f : 0.0f);
+    if (s->h_post) g_fx.param(s->h_post, 4u, (s->muted || (s->in_menu && !matching(s))) ? 1.0f : 0.0f);
 }
 
 static int push_eq_field(AppState *s, uint8_t row, int value)
@@ -759,10 +810,10 @@ static int32_t decode_bf_idx(uint8_t idx)
 static void send_state_sysex(AppState *s, uint32_t port)
 {
     if (!P || !P->midi_send) return;
-    uint8_t raw[70];
+    uint8_t raw[76];
     memset(raw, 0, sizeof(raw));
 
-    raw[0] = 1u;  // protocol v1
+    raw[0] = 2u;  // protocol v2 (high-resolution input_tenths & out_permille)
     raw[1] = (uint8_t)((s->store.active_ch & 1u)
         | (s->muted ? 0x02u : 0u)
         | (s->store.config.bypass ? 0x04u : 0u)
@@ -775,56 +826,61 @@ static void send_state_sysex(AppState *s, uint32_t port)
     raw[4] = s->in_level;
     raw[5] = s->out_level;
     raw[6] = s->cpu_pct > 127u ? 127u : s->cpu_pct;
-    raw[7] = (uint8_t)(((uint8_t)s->match_phase & 0x0Fu) | ((s->match_target_ch & 1u) << 4));
+    raw[7] = (uint8_t)(((uint8_t)s->match_phase & 0x0Fu)
+        | ((s->match_target_ch & 1u) << 4)
+        | (s->match_trim_active ? 0x20u : 0u)
+        | (s->match_rec_valid ? 0x40u : 0u));
 
     for (int c = 0; c < 2; ++c) {
-        uint8_t *p = &raw[8 + c * 8];
+        uint8_t *p = &raw[8 + c * 10];
         const ChannelParams &cp = s->store.ch[c];
         p[0] = cp.amp;
         put_u16_le(&p[1], (uint16_t)clampi(cp.gate_tenths, 0, 800));
-        p[3] = (uint8_t)clampi(cp.input_half + 48, 0, 72);
-        p[4] = cp.out_norm <= 100u ? cp.out_norm : 80u;
-        p[5] = (uint8_t)clampi((int)cp.color_pct + 100, 0, 200);
-        p[6] = cp.delay_pct <= 100u ? cp.delay_pct : 0u;
-        p[7] = (c == 0) ? (uint8_t)(s->presets.active_preset & 0x0Fu) : 0u;
+        put_u16_le(&p[3], (uint16_t)(int16_t)clampi(cp.input_tenths, -240, 120));
+        put_u16_le(&p[5], cp.out_permille <= 1000u ? cp.out_permille : 800u);
+        p[7] = (uint8_t)clampi((int)cp.color_pct + 100, 0, 200);
+        p[8] = cp.delay_pct <= 100u ? cp.delay_pct : 0u;
+        p[9] = (c == 0) ? (uint8_t)(s->presets.active_preset & 0x0Fu) : 0u;
     }
+
+    put_u16_le(&raw[28], s->match_rec_valid ? s->match_rec_permille : 0xFFFFu);
 
     for (uint8_t i = 0u; i < kEqFieldCount; ++i) {
-        put_u16_le(&raw[24 + i * 2u], (uint16_t)(int16_t)s->store.config.eq[i]);
+        put_u16_le(&raw[30 + i * 2u], (uint16_t)(int16_t)s->store.config.eq[i]);
     }
-    for (uint8_t i = 0u; i < kNumAmps; ++i) raw[44u + i] = s->store.slot_map.amp_slot[i];
-    for (uint8_t i = 0u; i < kNumCabs; ++i) raw[51u + i] = s->store.slot_map.cab_slot[i];
+    for (uint8_t i = 0u; i < kNumAmps; ++i) raw[50u + i] = s->store.slot_map.amp_slot[i];
+    for (uint8_t i = 0u; i < kNumCabs; ++i) raw[57u + i] = s->store.slot_map.cab_slot[i];
 
-    // Global settings (9 bytes at [54..62])
+    // Global settings (9 bytes at [60..68])
     int32_t v = 0;
     auto read_set = [&](uint32_t id, int32_t def_v) -> int32_t {
         int32_t out = def_v;
         if (P->setting_get && P->setting_get(id, &out) == RESONA_OK) return out;
         return def_v;
     };
-    raw[54] = (uint8_t)clampi(read_set(RESONA_SETTING_VOLUME, 100), 0, 100);
-    raw[55] = read_set(RESONA_SETTING_BYPASS, 0) ? 1u : 0u;
-    raw[56] = (uint8_t)clampi(read_set(RESONA_SETTING_INPUT_GAIN, 0) + 20, 0, 40);
-    raw[57] = read_set(RESONA_SETTING_LOOPBACK, 0) ? 1u : 0u;
-    raw[58] = (uint8_t)clampi(read_set(RESONA_SETTING_USB_VOLUME, 100), 0, 100);
-    raw[59] = read_set(RESONA_SETTING_BT_ENABLE, 1) ? 1u : 0u;
-    raw[60] = (uint8_t)clampi(read_set(RESONA_SETTING_BT_VOLUME, 100), 0, 100);
+    raw[60] = (uint8_t)clampi(read_set(RESONA_SETTING_VOLUME, 100), 0, 100);
+    raw[61] = read_set(RESONA_SETTING_BYPASS, 0) ? 1u : 0u;
+    raw[62] = (uint8_t)clampi(read_set(RESONA_SETTING_INPUT_GAIN, 0) + 20, 0, 40);
+    raw[63] = read_set(RESONA_SETTING_LOOPBACK, 0) ? 1u : 0u;
+    raw[64] = (uint8_t)clampi(read_set(RESONA_SETTING_USB_VOLUME, 100), 0, 100);
+    raw[65] = read_set(RESONA_SETTING_BT_ENABLE, 1) ? 1u : 0u;
+    raw[66] = (uint8_t)clampi(read_set(RESONA_SETTING_BT_VOLUME, 100), 0, 100);
     v = read_set(RESONA_SETTING_MIDI_CHANNEL, s->midi_channel);
-    raw[61] = (uint8_t)clampi(v, 0, 16);
-    raw[62] = encode_bf_idx(read_set(RESONA_SETTING_BLOCK_FRAMES, s->block_frames));
+    raw[67] = (uint8_t)clampi(v, 0, 16);
+    raw[68] = encode_bf_idx(read_set(RESONA_SETTING_BLOCK_FRAMES, s->block_frames));
 
-    // Global 5-band EQ (7 bytes at [63..69])
+    // Global 5-band EQ (7 bytes at [69..75])
     uint32_t geq_en = 0u;
     int8_t geq_bands[5] = {0, 0, 0, 0, 0};
     int8_t geq_lvl = 0;
     if (P->global_eq_get) {
         P->global_eq_get(&geq_en, geq_bands, &geq_lvl);
     }
-    raw[63] = geq_en ? 1u : 0u;
-    for (int i = 0; i < 5; ++i) raw[64 + i] = (uint8_t)clampi((int)geq_bands[i] + 30, 0, 60);
-    raw[69] = (uint8_t)clampi((int)geq_lvl + 24, 0, 48);
+    raw[69] = geq_en ? 1u : 0u;
+    for (int i = 0; i < 5; ++i) raw[70 + i] = (uint8_t)clampi((int)geq_bands[i] + 30, 0, 60);
+    raw[75] = (uint8_t)clampi((int)geq_lvl + 24, 0, 48);
 
-    uint8_t msg[96];
+    uint8_t msg[128];
     msg[0] = 0xF0u;
     msg[1] = 0x7Du;
     msg[2] = 0x4Cu;  // 'L'
@@ -910,7 +966,7 @@ static void init_flat_cab(resona_effect_handle h)
 static resona_effect_handle create_pre_pack()
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.0.0");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.1.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.pre");
@@ -929,7 +985,7 @@ static resona_effect_handle create_pre_pack()
 static resona_effect_handle create_post_pack(bool *out_config_post)
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.0.0");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.1.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.post");
@@ -1398,6 +1454,11 @@ static bool load_preset(AppState *s, uint8_t idx)
     s->presets.active_preset = idx;
     s->preset_cursor = idx;
     s->channel_switch = ChannelSwitch::Idle;
+    if (s->config_post && s->h_post) send_match(s, MatchCommand::Clear);
+    s->match_trim_active = false;
+    s->match_rec_valid = false;
+    s->match_result_view = false;
+    if (!matching(s)) s->match_phase = MatchPhase::Ready;
     rebuild_audio_engine(s, false);
     update_physical_led(s);
     save_store(s);
@@ -1447,13 +1508,57 @@ static int send_match(AppState *s, MatchCommand command)
     return g_fx.param(s->h_post, kPostMatchCommand, static_cast<float>(command));
 }
 
+static void clear_match_state(AppState *s)
+{
+    if (s->config_post && s->h_post && send_match(s, MatchCommand::Clear) == RESONA_OK) {
+        s->match_phase = MatchPhase::Ready;
+        s->match_trim_active = false;
+        s->match_rec_valid = false;
+        s->match_result_view = false;
+        mark_dirty(s);
+    }
+}
+
 static void stop_match(AppState *s, bool apply)
 {
+    const bool was_bypassed = config_bypass(s);
     const MatchCommand cmd = apply
         ? (s->match_target_ch == 1u ? MatchCommand::ApplyBtoA : MatchCommand::ApplyAtoB)
         : MatchCommand::Cancel;
     const int rc = send_match(s, cmd);
     s->match_phase = apply && rc == RESONA_OK ? MatchPhase::Done : MatchPhase::Failed;
+    if (s->match_phase == MatchPhase::Done) {
+        s->match_trim_active = true;
+        if (s->match_out_cnt[0] > 0u && s->match_out_cnt[1] > 0u) {
+            const float avg_a = (float)s->match_out_sum[0] / (float)s->match_out_cnt[0];
+            const float avg_b = (float)s->match_out_sum[1] / (float)s->match_out_cnt[1];
+            const float diff_db = (avg_a - avg_b) * 6.0f;
+            const float raw_adj = (s->match_target_ch == 1u) ? diff_db : -diff_db;
+            const float adj_db = (raw_adj < -24.0f) ? -24.0f : (raw_adj > 24.0f ? 24.0f : raw_adj);
+            const int delta_half = (int)(adj_db * 2.0f + (adj_db >= 0.0f ? 0.5f : -0.5f));
+            const uint8_t tch = s->match_target_ch & 1u;
+            const float cur_db = output_permille_to_db(s->store.ch[tch].out_permille);
+            s->match_rec_ch = tch;
+            s->match_rec_delta_half = (int16_t)delta_half;
+            s->match_rec_permille = db_to_output_permille(cur_db + (float)delta_half * 0.5f);
+            s->match_rec_valid = true;
+        } else {
+            s->match_rec_valid = false;
+        }
+    } else {
+        s->match_trim_active = false;
+        s->match_rec_valid = false;
+    }
+    s->match_result_view = s->in_menu && s->config_page == ConfigPage::Match;
+    if (!s->in_menu && s->match_phase == MatchPhase::Done && s->match_rec_valid) {
+        char rec_val[16];
+        format_output_db(rec_val, sizeof(rec_val), s->match_rec_permille, false);
+        char toast_msg[28];
+        snprintf(toast_msg, sizeof(toast_msg), "SET CH %c OUT %sdB", s->match_rec_ch == 1u ? 'B' : 'A', rec_val);
+        set_toast(s, toast_msg, 4500u);
+    }
+    push_post_mute(s);
+    if (s->graph_ready && was_bypassed != config_bypass(s)) commit_routes(s);
     switch_channel(s, s->match_return_ch);
     mark_dirty(s);
 }
@@ -1472,22 +1577,36 @@ static void set_config_page(AppState *s, ConfigPage page)
 static void close_config(AppState *s)
 {
     if (matching(s)) stop_match(s, false);
+    s->match_result_view = false;
     if (set_config_audio(s, false, s->store.config.bypass)) set_config_page(s, ConfigPage::Menu);
 }
 
 static void start_match(AppState *s, uint8_t target_ch)
 {
     s->match_target_ch = target_ch & 1u;
+    s->match_result_view = false;
     if (!s->graph_ready || !s->config_post || !P->meters ||
-        s->store.ch[0].out_norm == 0u || s->store.ch[1].out_norm == 0u) {
+        s->store.ch[0].out_permille == 0u || s->store.ch[1].out_permille == 0u) {
         s->match_phase = MatchPhase::Failed;
+        s->match_trim_active = false;
+        s->match_rec_valid = false;
+        s->match_result_view = s->in_menu && s->config_page == ConfigPage::Match;
         mark_dirty(s);
         return;
     }
+    const bool was_bypassed = config_bypass(s);
     s->match_return_ch = s->store.active_ch;
     s->match_started = s->now_ms;
+    s->match_signal_ms = 0u;
+    s->match_out_sum[0] = s->match_out_sum[1] = 0u;
+    s->match_out_cnt[0] = s->match_out_cnt[1] = 0u;
+    s->match_trim_active = false;
+    s->match_rec_valid = false;
     s->match_phase = MatchPhase::WaitA;
+    if (s->graph_ready && was_bypassed != config_bypass(s)) commit_routes(s);
+    push_post_mute(s);
     switch_channel(s, 0u);
+    if (s->h_post && s->config_post) g_fx.param(s->h_post, kPostMatchChannel, 0.0f);
     mark_dirty(s);
 }
 
@@ -1502,6 +1621,7 @@ static void advance_match(AppState *s, uint32_t ms)
             stop_match(s, false);
         } else if (elapsed >= kMatchSettleMs && s->channel_switch == ChannelSwitch::Idle &&
                    s->store.active_ch == (channel_b ? 1u : 0u)) {
+            if (s->h_post && s->config_post) g_fx.param(s->h_post, kPostMatchChannel, channel_b ? 1.0f : 0.0f);
             if (send_match(s, channel_b ? MatchCommand::StartB : MatchCommand::StartA) != RESONA_OK) {
                 stop_match(s, false);
                 return;
@@ -1514,7 +1634,12 @@ static void advance_match(AppState *s, uint32_t ms)
         return;
     }
 
-    if (s->in_level) s->match_signal_ms += ms < 50u ? ms : 50u;
+    if (s->in_level > 0u || s->out_level > 0u) {
+        s->match_signal_ms += ms < 50u ? ms : 50u;
+        const uint8_t ch = channel_b ? 1u : 0u;
+        s->match_out_sum[ch] += s->out_level;
+        s->match_out_cnt[ch] += 1u;
+    }
     if (elapsed >= kMatchListenMs) {
         if (s->match_signal_ms < 350u) {
             stop_match(s, false);
@@ -1551,11 +1676,11 @@ static void reset_focused_control(AppState *s)
         push_pre_params(s, s->store.active_ch);
         break;
     case FOC_INPUT:
-        cp.input_half = 0;
+        cp.input_tenths = 0;
         push_pre_params(s, s->store.active_ch);
         break;
     case FOC_OUTPUT:
-        cp.out_norm = 80u;  // 0.0 dB
+        cp.out_permille = 800u;  // 0.0 dB
         push_post_params(s);
         break;
     case FOC_COLOR:
@@ -1572,10 +1697,41 @@ static void reset_focused_control(AppState *s)
     s->dirty = true;
 }
 
-static void adjust_focused_control(AppState *s, int delta)
+static uint8_t enc2_accel_tier(AppState *s, int delta, uint32_t now_ms, uint8_t tag)
+{
+    const uint32_t t = now_ms ? now_ms : ((P && P->millis) ? P->millis() : s->now_ms);
+    const int8_t dir = (delta >= 0) ? 1 : -1;
+    const int abs_d = delta < 0 ? -delta : delta;
+    uint8_t tier = 0u;
+    if (dir != s->enc2_last_dir || tag != s->enc2_focus_tag) {
+        s->enc2_streak = 0u;
+    } else {
+        const uint32_t dt = t - s->enc2_last_turn_ms;
+        if (dt >= 180u) {
+            s->enc2_streak = 0u;
+        } else {
+            if (dt < 30u && s->enc2_streak >= 3u) tier = 3u;
+            else if (dt < 55u && s->enc2_streak >= 1u) tier = 2u;
+            else if (dt < 105u) tier = 1u;
+            if (s->enc2_streak < 8u) ++s->enc2_streak;
+        }
+    }
+    if (abs_d >= 3) tier = 3u;
+    else if (abs_d >= 2 && tier < 2u) tier = 2u;
+    s->enc2_last_turn_ms = t;
+    s->enc2_last_dir = dir;
+    s->enc2_focus_tag = tag;
+    return tier;
+}
+
+static void adjust_focused_control(AppState *s, int delta, uint32_t now_ms = 0u)
 {
     if (delta == 0) return;
     ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
+    const int dir = delta > 0 ? 1 : -1;
+    const uint8_t tier = (s->focus == FOC_AMP || s->focus == FOC_CAB)
+        ? 0u
+        : enc2_accel_tier(s, delta, now_ms, s->focus);
     switch (s->focus) {
     case FOC_AMP: {
         int next = ((int)cp.amp + delta) % (int)kNumAmps;
@@ -1592,26 +1748,41 @@ static void adjust_focused_control(AppState *s, int delta)
         rebuild_audio_engine(s, false);
         break;
     }
-    case FOC_GATE:
-        cp.gate_tenths = (int16_t)clampi((int)cp.gate_tenths + delta * 20, 0, 800);  // 2.0 dB/detent
+    case FOC_GATE: {
+        static constexpr int kSteps[4] = {5, 15, 30, 60};
+        cp.gate_tenths = (int16_t)clampi((int)cp.gate_tenths + dir * kSteps[tier], 0, 800);
         push_pre_params(s, s->store.active_ch);
         break;
-    case FOC_INPUT:
-        cp.input_half = (int16_t)clampi((int)cp.input_half + delta, -48, 24);         // 0.5 dB/detent
+    }
+    case FOC_INPUT: {
+        static constexpr int kSteps[4] = {1, 5, 10, 25};
+        cp.input_tenths = (int16_t)clampi((int)cp.input_tenths + dir * kSteps[tier], -240, 120);
         push_pre_params(s, s->store.active_ch);
         break;
-    case FOC_OUTPUT:
-        cp.out_norm = (uint8_t)clampi((int)cp.out_norm + delta * 2, 0, 100);          // OutputTaper
+    }
+    case FOC_OUTPUT: {
+        // +側 (0..+24 dB) は傾きが 3 倍のため、帯域別に刻み幅を補正して dB 感覚を均等化する
+        static constexpr int kPosSteps[4] = {1, 4, 10, 25};
+        static constexpr int kNegSteps[4] = {3, 12, 30, 70};
+        const int step = (cp.out_permille >= 800u && (cp.out_permille > 800u || dir > 0))
+            ? kPosSteps[tier]
+            : kNegSteps[tier];
+        cp.out_permille = (uint16_t)clampi((int)cp.out_permille + dir * step, 0, 1000);
         push_post_params(s);
         break;
-    case FOC_COLOR:
-        cp.color_pct = (int8_t)clampi((int)cp.color_pct + delta * 5, -100, 100);      // 5%/detent
+    }
+    case FOC_COLOR: {
+        static constexpr int kSteps[4] = {1, 3, 6, 12};
+        cp.color_pct = (int8_t)clampi((int)cp.color_pct + dir * kSteps[tier], -100, 100);
         push_post_params(s);
         break;
-    case FOC_DELAY:
-        cp.delay_pct = (uint8_t)clampi((int)cp.delay_pct + delta * 5, 0, 100);        // 5%/detent
+    }
+    case FOC_DELAY: {
+        static constexpr int kSteps[4] = {1, 3, 6, 12};
+        cp.delay_pct = (uint8_t)clampi((int)cp.delay_pct + dir * kSteps[tier], 0, 100);
         push_post_params(s);
         break;
+    }
     default:
         break;
     }
@@ -1763,18 +1934,24 @@ static void draw_config_frame(const resona_ui *ui, uint16_t accent, const char *
     if (hint) ui->text(ui->ctx, 24, 148, 1u, rgb565(172, 188, 211), hint);
 }
 
+static void draw_config_row_at(const resona_ui *ui, uint16_t accent, int32_t y, int32_t h, bool selected,
+                               const char *label, const char *value)
+{
+    if (selected) {
+        ui->rect(ui->ctx, 20, y, 280, h, rgb565(42, 52, 67));
+        ui->rect(ui->ctx, 20, y, 4, h, accent);
+    }
+    const uint16_t color = selected ? rgb565(249, 251, 255) : rgb565(172, 188, 211);
+    const int32_t ty = y + (h - 14) / 2;
+    ui->text(ui->ctx, 30, ty, 2u, color, label);
+    const int32_t x = 294 - static_cast<int32_t>(strlen(value)) * 12;
+    ui->text(ui->ctx, x, ty, 2u, color, value);
+}
+
 static void draw_config_row(const resona_ui *ui, uint16_t accent, uint8_t row, bool selected,
                             const char *label, const char *value)
 {
-    const int32_t y = 45 + (int32_t)row * 32;
-    if (selected) {
-        ui->rect(ui->ctx, 20, y, 280, 28, rgb565(42, 52, 67));
-        ui->rect(ui->ctx, 20, y, 4, 28, accent);
-    }
-    const uint16_t color = selected ? rgb565(249, 251, 255) : rgb565(172, 188, 211);
-    ui->text(ui->ctx, 30, y + 7, 2u, color, label);
-    const int32_t x = 294 - static_cast<int32_t>(strlen(value)) * 12;
-    ui->text(ui->ctx, x, y + 7, 2u, color, value);
+    draw_config_row_at(ui, accent, 45 + (int32_t)row * 32, 28, selected, label, value);
 }
 
 static void draw_centered_text(const resona_ui *ui, int32_t cx, int32_t y, uint32_t scale,
@@ -1845,8 +2022,8 @@ static void draw_eq_settings(const resona_ui *ui, const AppState *s, uint16_t ac
 
 static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t accent)
 {
-    draw_config_frame(ui, accent, "GAIN MATCH", "KNOB:TURN/CLICK   HOLD KNOB/FSW:EXIT");
     if (matching(s)) {
+        draw_config_frame(ui, accent, "GAIN MATCH", "KNOB:TURN/CLICK   HOLD KNOB/FSW:EXIT");
         const char *status = "MEASURING";
         switch (s->match_phase) {
         case MatchPhase::WaitA: status = "GET READY FOR CH A"; break;
@@ -1859,10 +2036,66 @@ static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t
         const char *target = (s->match_target_ch == 1u)
             ? "TARGET: ADJUST B TO A"
             : "TARGET: ADJUST A TO B";
-        ui->text(ui->ctx, 30, 92, 1u, accent, target);
+        ui->text(ui->ctx, 30, 88, 1u, accent, target);
+        char meters[40];
+        snprintf(meters, sizeof(meters), "%s   IN:%u/9  OUT:%u/9",
+                 s->muted ? "AUDIO:MUTED" : "AUDIO:LIVE ",
+                 (unsigned)s->in_level, (unsigned)s->out_level);
+        ui->text(ui->ctx, 30, 112, 1u,
+                 s->muted ? rgb565(255, 80, 96) : rgb565(172, 188, 211), meters);
         return;
     }
 
+    if (s->match_result_view) {
+        const uint16_t mint = rgb565(40, 224, 165);
+        const uint16_t fail_red = rgb565(255, 80, 96);
+        const uint16_t bright = rgb565(245, 248, 255);
+        const uint16_t silver = rgb565(205, 218, 235);
+        const uint16_t muted_col = rgb565(138, 154, 176);
+
+        if (s->match_phase == MatchPhase::Done) {
+            draw_config_frame(ui, accent, "MATCH RESULT", "KNOB:BACK  FSW:SET OUT  HOLD:EXIT");
+            const int32_t bx = 296 - 4 * 12;
+            ui->text(ui->ctx, bx, 21, 2u, mint, "DONE");
+
+            if (s->match_rec_valid) {
+                const uint8_t tch = s->match_rec_ch & 1u;
+                char line1[24];
+                snprintf(line1, sizeof(line1), "SET CH %c OUTPUT", tch == 1u ? 'B' : 'A');
+                draw_centered_text(ui, 160, 46, 2u, bright, line1);
+
+                draw_box_frame(ui, 30, 65, 260, 32, rgb565(22, 34, 42), mint, 1);
+                char rec_str[16];
+                format_output_db(rec_str, sizeof(rec_str), s->match_rec_permille, true);
+                draw_centered_text(ui, 160, 71, 3u, mint, rec_str);
+
+                char now_str[16];
+                format_output_db(now_str, sizeof(now_str), s->store.ch[tch].out_permille, false);
+                const int d_mag = s->match_rec_delta_half < 0 ? -s->match_rec_delta_half : s->match_rec_delta_half;
+                char line3[32];
+                snprintf(line3, sizeof(line3), "NOW %s (%s%d.%ddB)",
+                         now_str,
+                         s->match_rec_delta_half < 0 ? "-" : "+", d_mag / 2, (d_mag % 2) * 5);
+                draw_centered_text(ui, 160, 104, 2u, silver, line3);
+                draw_centered_text(ui, 160, 128, 1u, muted_col, "LIVE TRIM ON (FSW TO EDIT)");
+            } else {
+                draw_centered_text(ui, 160, 58, 2u, bright, "LIVE TRIM APPLIED");
+                draw_centered_text(ui, 160, 86, 2u, accent,
+                                   s->match_target_ch == 1u ? "CH B MATCHED TO A" : "CH A MATCHED TO B");
+                draw_centered_text(ui, 160, 116, 1u, muted_col, "METER TOO LOW FOR dB ESTIMATE");
+            }
+        } else {
+            draw_config_frame(ui, accent, "MATCH RESULT", "KNOB:RETRY       HOLD KNOB/FSW:EXIT");
+            const int32_t bx = 296 - 6 * 12;
+            ui->text(ui->ctx, bx, 21, 2u, fail_red, "FAILED");
+            draw_centered_text(ui, 160, 58, 2u, fail_red, "MATCH FAILED");
+            draw_centered_text(ui, 160, 88, 2u, bright, "PLAY LOUDER & RETRY");
+            draw_centered_text(ui, 160, 118, 1u, muted_col, "CHECK GUITAR INPUT & OUTPUT");
+        }
+        return;
+    }
+
+    draw_config_frame(ui, accent, "GAIN MATCH", "KNOB:TURN/CLICK   HOLD KNOB/FSW:EXIT");
     const char *badge = nullptr;
     if (s->match_phase == MatchPhase::Done) badge = "DONE";
     else if (s->match_phase == MatchPhase::Failed) badge = "FAILED";
@@ -1873,9 +2106,14 @@ static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t
                  badge);
     }
 
-    draw_config_row(ui, accent, 0u, s->match_row == 0u, "MATCH B TO A", "ADJ B");
-    draw_config_row(ui, accent, 1u, s->match_row == 1u, "MATCH A TO B", "ADJ A");
-    draw_config_row(ui, accent, 2u, s->match_row == 2u, "MATCH TRIM", "CLEAR");
+    draw_config_row_at(ui, accent, 43, 25, s->match_row == 0u, "MATCH B TO A", "ADJ B");
+    draw_config_row_at(ui, accent, 71, 25, s->match_row == 1u, "MATCH A TO B", "ADJ A");
+    draw_config_row_at(ui, accent, 99, 25, s->match_row == 2u, "MATCH TRIM",
+                       s->match_trim_active ? "ON>CLR" : "CLEAR");
+
+    if (s->match_trim_active) {
+        ui->text(ui->ctx, 24, 132, 1u, rgb565(40, 224, 165), "LIVE TRIM ACTIVE (CLEAR TO RESET)");
+    }
 }
 
 static void draw_preset_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
@@ -2088,21 +2326,19 @@ static void draw_main(AppState *s)
         P->format(v_gate, sizeof(v_gate), "OFF");
     } else {
         const int thr_tenths = -800 + (int)cp.gate_tenths;
-        P->format(v_gate, sizeof(v_gate), "%d dB", thr_tenths / 10);
+        const int g_abs = thr_tenths < 0 ? -thr_tenths : thr_tenths;
+        if (g_abs % 10 == 0) {
+            P->format(v_gate, sizeof(v_gate), "%d dB", thr_tenths / 10);
+        } else {
+            P->format(v_gate, sizeof(v_gate), "%s%d.%d", thr_tenths < 0 ? "-" : "", g_abs / 10, g_abs % 10);
+        }
     }
 
-    const int in_tenths = (int)cp.input_half * 5;
+    const int in_tenths = (int)cp.input_tenths;
     const int in_abs = in_tenths < 0 ? -in_tenths : in_tenths;
     P->format(v_in, sizeof(v_in), "%s%d.%d", in_tenths < 0 ? "-" : (in_tenths > 0 ? "+" : ""), in_abs / 10, in_abs % 10);
 
-    const float out_db = output_norm_to_db(cp.out_norm);
-    if (cp.out_norm == 0u || out_db <= -95.0f) {
-        P->format(v_out, sizeof(v_out), "-INF");
-    } else {
-        const int out_t = (int)(out_db >= 0.0f ? (out_db * 10.0f + 0.5f) : (out_db * 10.0f - 0.5f));
-        const int out_a = out_t < 0 ? -out_t : out_t;
-        P->format(v_out, sizeof(v_out), "%s%d.%d", out_t < 0 ? "-" : (out_t > 0 ? "+" : ""), out_a / 10, out_a % 10);
-    }
+    format_output_db(v_out, sizeof(v_out), cp.out_permille, false);
 
     if (cp.color_pct == 0) {
         P->format(v_col, sizeof(v_col), "OFF");
@@ -2121,9 +2357,9 @@ static void draw_main(AppState *s)
 
     draw_knob_dial(ui, s, kKnobX[0], ky, (float)cp.gate_tenths / 800.0f,
                    s->focus == FOC_GATE, false, "GATE", v_gate, accent, accent_dim);
-    draw_knob_dial(ui, s, kKnobX[1], ky, (float)(cp.input_half + 48) / 72.0f,
+    draw_knob_dial(ui, s, kKnobX[1], ky, (float)(cp.input_tenths + 240) / 360.0f,
                    s->focus == FOC_INPUT, true, "INPUT", v_in, accent, accent_dim);
-    draw_knob_dial(ui, s, kKnobX[2], ky, (float)cp.out_norm / 100.0f,
+    draw_knob_dial(ui, s, kKnobX[2], ky, (float)cp.out_permille / 1000.0f,
                    s->focus == FOC_OUTPUT, false, "OUTPUT", v_out, accent, accent_dim);
     draw_knob_dial(ui, s, kKnobX[3], ky, (float)(cp.color_pct + 100) / 200.0f,
                    s->focus == FOC_COLOR, true, "COLOR", v_col, accent, accent_dim);
@@ -2166,7 +2402,7 @@ static void draw_main(AppState *s)
 
 // ---- App lifecycle & input --------------------------------------------------
 
-static void handle_eq_input(AppState *s, const resona_event &in)
+static void handle_eq_input(AppState *s, const resona_event &in, uint32_t now_ms = 0u)
 {
     const bool selector = in.input == RESONA_INPUT_SELECTOR;
     const bool customize = in.input == RESONA_INPUT_CUSTOMIZE;
@@ -2187,7 +2423,7 @@ static void handle_eq_input(AppState *s, const resona_event &in)
         toggle_eq(s);
         return;
     }
-    const bool adjust = customize && in.kind == RESONA_EVENT_TURN;
+    const bool adjust = customize && in.kind == RESONA_EVENT_TURN && in.value != 0;
     if (!s->config_post || (!adjust && in.kind != RESONA_EVENT_DOUBLE)) return;
 
     const EqSelection selected = eq_selection(s->eq_row);
@@ -2196,8 +2432,22 @@ static void handle_eq_input(AppState *s, const resona_event &in)
     int16_t &value = s->store.config.eq[field];
     int next = spec.def;
     if (adjust) {
-        const int step = spec.unit == EqField::Hz ? clampi(value / 16, 1, 1000) : 1;
-        next = clampi(value + clampi(in.value, -24, 24) * step, spec.min, spec.max);
+        const uint8_t tier = enc2_accel_tier(s, in.value, now_ms, (uint8_t)(0x80u | s->eq_row));
+        const int dir = in.value > 0 ? 1 : -1;
+        int step = 1;
+        if (spec.unit == EqField::Hz) {
+            static constexpr int kDiv[4] = {32, 16, 8, 4};
+            static constexpr int kMin[4] = {1, 2, 5, 10};
+            static constexpr int kMax[4] = {500, 1000, 1500, 2000};
+            step = clampi(value / kDiv[tier], kMin[tier], kMax[tier]);
+        } else if (spec.unit == EqField::Db) {
+            static constexpr int kDbSteps[4] = {1, 2, 4, 6};
+            step = kDbSteps[tier];
+        } else {
+            static constexpr int kQSteps[4] = {1, 2, 5, 10};
+            step = kQSteps[tier];
+        }
+        next = clampi(value + dir * step, spec.min, spec.max);
     }
     if (next != value && push_eq_field(s, field, next) == RESONA_OK) {
         value = (int16_t)next;
@@ -2205,7 +2455,7 @@ static void handle_eq_input(AppState *s, const resona_event &in)
     }
 }
 
-static void handle_menu_input(AppState *s, const resona_event &in)
+static void handle_menu_input(AppState *s, const resona_event &in, uint32_t now_ms = 0u)
 {
     if (s->config_page == ConfigPage::Presets) {
         const bool selector = in.input == RESONA_INPUT_SELECTOR;
@@ -2238,16 +2488,37 @@ static void handle_menu_input(AppState *s, const resona_event &in)
         return;
     }
     if (s->config_page == ConfigPage::Eq) {
-        handle_eq_input(s, in);
+        handle_eq_input(s, in, now_ms);
         return;
     }
     if (in.kind == RESONA_EVENT_LONG && (in.input == RESONA_INPUT_SELECTOR || in.input == RESONA_INPUT_CUSTOMIZE)) {
         close_config(s);
         return;
     }
-    if (in.input != RESONA_INPUT_SELECTOR) return;
     if (s->config_page == ConfigPage::Match) {
         if (matching(s)) return;
+        if (s->match_result_view) {
+            if (in.kind != RESONA_EVENT_CLICK) return;
+            if (in.input == RESONA_INPUT_CUSTOMIZE &&
+                s->match_phase == MatchPhase::Done && s->match_rec_valid) {
+                const uint8_t tch = s->match_rec_ch & 1u;
+                char rec_val[16];
+                format_output_db(rec_val, sizeof(rec_val), s->match_rec_permille, false);
+                char toast_msg[28];
+                snprintf(toast_msg, sizeof(toast_msg), "SET CH %c OUT %sdB", tch == 1u ? 'B' : 'A', rec_val);
+                clear_match_state(s);
+                close_config(s);
+                switch_channel(s, tch);
+                s->focus = FOC_OUTPUT;
+                set_toast(s, toast_msg, 4500u);
+                mark_dirty(s);
+            } else if (in.input == RESONA_INPUT_SELECTOR || in.input == RESONA_INPUT_CUSTOMIZE) {
+                s->match_result_view = false;
+                s->dirty = true;
+            }
+            return;
+        }
+        if (in.input != RESONA_INPUT_SELECTOR) return;
         if (in.kind == RESONA_EVENT_TURN) {
             int next = ((int)s->match_row + in.value) % 3;
             if (next < 0) next += 3;
@@ -2255,16 +2526,14 @@ static void handle_menu_input(AppState *s, const resona_event &in)
             s->dirty = true;
         } else if (in.kind == RESONA_EVENT_CLICK) {
             if (s->match_row == 2u) {
-                if (send_match(s, MatchCommand::Clear) == RESONA_OK) {
-                    s->match_phase = MatchPhase::Ready;
-                    mark_dirty(s);
-                }
+                clear_match_state(s);
             } else {
                 start_match(s, s->match_row == 0u ? 1u : 0u);
             }
         }
         return;
     }
+    if (in.input != RESONA_INPUT_SELECTOR) return;
     if (in.kind == RESONA_EVENT_TURN) {
         int next = ((int)s->menu_row + in.value) % (int)MENU_COUNT;
         if (next < 0) next += (int)MENU_COUNT;
@@ -2300,6 +2569,7 @@ static void handle_menu_input(AppState *s, const resona_event &in)
         if (s->config_post) {
             s->match_phase = MatchPhase::Ready;
             s->match_row = 0u;
+            s->match_result_view = false;
             set_config_page(s, ConfigPage::Match);
         }
         break;
@@ -2430,12 +2700,12 @@ static void apply_channel_param(AppState *s, uint8_t ch, uint8_t param_idx, int 
         cp.gate_tenths = (int16_t)clampi(value, 0, 800);
         push_pre_params(s, ch);
         break;
-    case 2u:  // Input half-dB -48..24
-        cp.input_half = (int16_t)clampi(value, -48, 24);
+    case 2u:  // Input tenths-dB -240..120
+        cp.input_tenths = (int16_t)clampi(value, -240, 120);
         push_pre_params(s, ch);
         break;
-    case 3u:  // Out norm 0..100
-        cp.out_norm = (uint8_t)clampi(value, 0, 100);
+    case 3u:  // Out permille 0..1000
+        cp.out_permille = (uint16_t)clampi(value, 0, 1000);
         if (ch == (s->store.active_ch & 1u)) push_post_channel_params(s);
         break;
     case 4u:  // Color pct -100..100
@@ -2497,10 +2767,10 @@ static void apply_ch_cc(AppState *s, uint8_t ch, uint8_t sub_idx, uint8_t val)
         mapped = (val == 0u) ? 0 : (((int)val * 800 + 63) / 127);
         break;
     case 2u:
-        mapped = (val == 85u) ? 0 : (((int)val * 72 + 63) / 127 - 48);
+        mapped = (val == 85u) ? 0 : (((int)val * 360 + 63) / 127 - 240);
         break;
     case 3u:
-        mapped = (val == 102u) ? 80 : (((int)val * 100 + 63) / 127);
+        mapped = (val == 102u) ? 800 : (((int)val * 1000 + 63) / 127);
         break;
     case 4u:
         mapped = (val == 64u) ? 0 : (((int)val * 200 + 63) / 127 - 100);
@@ -2722,10 +2992,7 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         if (d2 == 0u && matching(s)) {
             stop_match(s, false);
         } else if (d2 == 1u && !matching(s) && s->config_post) {
-            if (send_match(s, MatchCommand::Clear) == RESONA_OK) {
-                s->match_phase = MatchPhase::Ready;
-                mark_dirty(s);
-            }
+            clear_match_state(s);
         } else if ((d2 == 2u || (d2 >= 64u && d2 <= 95u)) && !matching(s)) {
             start_match(s, 1u);  // A 基準で B を調整
         } else if ((d2 == 3u || d2 >= 96u) && !matching(s)) {
@@ -2777,7 +3044,7 @@ static void event(void *state, const resona_app_event *ev)
     case RESONA_APP_EV_INPUT: {
         const resona_event &in = ev->u.input;
         if (s->in_menu) {
-            handle_menu_input(s, in);
+            handle_menu_input(s, in, ev->time_ms);
             return;
         }
         if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_LONG) {
@@ -2812,7 +3079,7 @@ static void event(void *state, const resona_app_event *ev)
             }
         } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
             if (in.kind == RESONA_EVENT_TURN) {
-                adjust_focused_control(s, in.value);
+                adjust_focused_control(s, in.value, ev->time_ms);
                 s->midi_state_dirty = true;
             } else if (in.kind == RESONA_EVENT_CLICK) {
                 const uint8_t requested = s->channel_switch == ChannelSwitch::FadeOut ? s->pending_ch : s->store.active_ch;
@@ -2917,7 +3184,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "1.0.0",
+    "org.nslab.liteamp-box", "LiteAmp", "1.1.0",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

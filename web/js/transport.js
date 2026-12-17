@@ -283,8 +283,8 @@ export function openDemoTransport({ onMessage } = {}) {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false, sharedPre: true, graphReady: true,
     cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
+      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
     ampSlots: [23, 24, 25, 26, 27, 28, 29],
@@ -302,39 +302,40 @@ export function openDemoTransport({ onMessage } = {}) {
   let upload = null;
 
   const buildSnapshot = () => {
-    const raw = new Uint8Array(70);
+    const raw = new Uint8Array(76);
     const dv = new DataView(raw.buffer);
-    raw[0] = 1;
+    raw[0] = 2;
     raw[1] = (state.activeCh & 1) | (state.muted ? 2 : 0) | (state.configBypass ? 4 : 0) | (state.eqEnabled ? 8 : 0) | 0x30;
     raw[2] = state.cab;
     raw[3] = state.blockFrames <= 64 ? 0 : (state.blockFrames <= 128 ? 1 : 2);
     raw[4] = 4; raw[5] = 5; raw[6] = 74;
     raw[7] = (state.matchPhase & 0x0f) | ((state.matchTargetCh & 1) << 4);
     for (let c = 0; c < 2; c++) {
-      const o = 8 + c * 8;
+      const o = 8 + c * 10;
       raw[o] = state.ch[c].amp;
       dv.setUint16(o + 1, state.ch[c].gateTenths, true);
-      raw[o + 3] = state.ch[c].inputHalf + 48;
-      raw[o + 4] = state.ch[c].outNorm;
-      raw[o + 5] = state.ch[c].colorPct + 100;
-      raw[o + 6] = state.ch[c].delayPct;
-      raw[o + 7] = c === 0 ? (state.activePreset & 0x0f) : 0;
+      dv.setInt16(o + 3, state.ch[c].inputTenths, true);
+      dv.setUint16(o + 5, state.ch[c].outPermille, true);
+      raw[o + 7] = state.ch[c].colorPct + 100;
+      raw[o + 8] = state.ch[c].delayPct;
+      raw[o + 9] = c === 0 ? (state.activePreset & 0x0f) : 0;
     }
-    for (let i = 0; i < 10; i++) dv.setInt16(24 + i * 2, state.eq[i], true);
-    state.ampSlots.forEach((v, i) => { raw[44 + i] = v; });
-    state.cabSlots.forEach((v, i) => { raw[51 + i] = v; });
-    raw[54] = state.global.volume;
-    raw[55] = state.global.bypass ? 1 : 0;
-    raw[56] = state.global.inputGain + 20;
-    raw[57] = state.global.loopback ? 1 : 0;
-    raw[58] = state.global.usbVolume;
-    raw[59] = state.global.btEnable ? 1 : 0;
-    raw[60] = state.global.btVolume;
-    raw[61] = state.global.midiChannel;
-    raw[62] = state.global.blockFrames <= 64 ? 0 : (state.global.blockFrames <= 128 ? 1 : 2);
-    raw[63] = state.globalEq.enabled ? 1 : 0;
-    state.globalEq.bands.forEach((v, i) => { raw[64 + i] = v + 30; });
-    raw[69] = state.globalEq.level + 24;
+    dv.setUint16(28, 0xffff, true);
+    for (let i = 0; i < 10; i++) dv.setInt16(30 + i * 2, state.eq[i], true);
+    state.ampSlots.forEach((v, i) => { raw[50 + i] = v; });
+    state.cabSlots.forEach((v, i) => { raw[57 + i] = v; });
+    raw[60] = state.global.volume;
+    raw[61] = state.global.bypass ? 1 : 0;
+    raw[62] = state.global.inputGain + 20;
+    raw[63] = state.global.loopback ? 1 : 0;
+    raw[64] = state.global.usbVolume;
+    raw[65] = state.global.btEnable ? 1 : 0;
+    raw[66] = state.global.btVolume;
+    raw[67] = state.global.midiChannel;
+    raw[68] = state.global.blockFrames <= 64 ? 0 : (state.global.blockFrames <= 128 ? 1 : 2);
+    raw[69] = state.globalEq.enabled ? 1 : 0;
+    state.globalEq.bands.forEach((v, i) => { raw[70 + i] = v + 30; });
+    raw[75] = state.globalEq.level + 24;
     return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x11, ...pack7(raw), 0xf7]);
   };
 
@@ -397,7 +398,7 @@ export function openDemoTransport({ onMessage } = {}) {
     };
     if (op === 0x01) {
       const str = (t) => { const b = enc(t); return [b.length, ...b]; };
-      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.0.0'), ...str('')]));
+      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.1.0'), ...str('')]));
     }
     if (op === 0xa3) {
       const sub = pl[0], d = pl.subarray(1);
@@ -484,8 +485,8 @@ export function openDemoTransport({ onMessage } = {}) {
           const setCh = (c, i) => {
             if (i === 0) state.ch[c].amp = val;
             if (i === 1) state.ch[c].gateTenths = val;
-            if (i === 2) state.ch[c].inputHalf = val;
-            if (i === 3) state.ch[c].outNorm = val;
+            if (i === 2) state.ch[c].inputTenths = val;
+            if (i === 3) state.ch[c].outPermille = val;
             if (i === 4) state.ch[c].colorPct = val;
             if (i === 5) state.ch[c].delayPct = val;
           };

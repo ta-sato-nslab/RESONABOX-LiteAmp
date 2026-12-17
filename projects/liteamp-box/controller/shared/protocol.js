@@ -80,9 +80,9 @@ export function unpack7(data) {
   return Uint8Array.from(out);
 }
 
-export function dbToOutputNorm(db) {
+export function dbToOutputPermille(db) {
   if (!Number.isFinite(db) || db <= -95.5) return 0;
-  if (db >= 24.0) return 100;
+  if (db >= 24.0) return 1000;
   let x;
   if (db < -24.0) {
     const amp = Math.pow(10, db / 20);
@@ -93,12 +93,13 @@ export function dbToOutputNorm(db) {
   } else {
     x = 0.80 + db / 120.0;
   }
-  return Math.max(0, Math.min(100, Math.round(x * 100)));
+  return Math.max(0, Math.min(1000, Math.round(x * 1000)));
 }
 
-export function outputNormToDb(normPct) {
-  if (normPct <= 0) return -96.0;
-  const x = normPct * 0.01;
+export function outputPermilleToDb(permille) {
+  if (permille <= 0) return -96.0;
+  if (permille >= 1000) return 24.0;
+  const x = permille * 0.001;
   if (x <= 0.20) {
     const amp = Math.pow(10, -24 / 20) * (x / 0.20);
     return amp <= 1.6e-5 ? -96.0 : Math.max(-96.0, 20 * Math.log10(amp));
@@ -107,21 +108,29 @@ export function outputNormToDb(normPct) {
   return (x - 0.80) * 120.0;
 }
 
+export function dbToOutputNorm(db) {
+  return Math.round(dbToOutputPermille(db) * 0.1);
+}
+
+export function outputNormToDb(normPct) {
+  return outputPermilleToDb(normPct * 10);
+}
+
 export const CH_KNOB_SPECS = [
   {
-    key: 'gateTenths', idx: 1, label: 'GATE', min: 0, max: 800, step: 10, def: 0,
-    fmt: (v) => (v <= 0 ? 'OFF' : `${((-800 + v) / 10).toFixed(0)} dB`),
+    key: 'gateTenths', idx: 1, label: 'GATE', min: 0, max: 800, step: 5, def: 0,
+    fmt: (v) => (v <= 0 ? 'OFF' : `${((-800 + v) / 10).toFixed(1)} dB`),
   },
   {
-    key: 'inputHalf', idx: 2, label: 'INPUT', min: -48, max: 24, step: 1, def: 0,
-    fmt: (v) => `${v > 0 ? '+' : ''}${(v * 0.5).toFixed(1)} dB`,
+    key: 'inputTenths', idx: 2, label: 'INPUT', min: -240, max: 120, step: 1, def: 0,
+    fmt: (v) => `${v > 0 ? '+' : ''}${(v * 0.1).toFixed(1)} dB`,
   },
   {
-    key: 'outNorm', idx: 3, label: 'OUTPUT', min: 0, max: 100, step: 1, def: 80,
-    fmt: (v) => (v <= 0 ? 'MUTE' : `${outputNormToDb(v) >= 0 ? '+' : ''}${outputNormToDb(v).toFixed(1)} dB`),
+    key: 'outPermille', idx: 3, label: 'OUTPUT', min: 0, max: 1000, step: 1, def: 800,
+    fmt: (v) => (v <= 0 ? 'MUTE' : `${outputPermilleToDb(v) >= 0 ? '+' : ''}${outputPermilleToDb(v).toFixed(1)} dB`),
   },
   {
-    key: 'colorPct', idx: 4, label: 'COLOR', min: -100, max: 100, step: 2, def: 0,
+    key: 'colorPct', idx: 4, label: 'COLOR', min: -100, max: 100, step: 1, def: 0,
     fmt: (v) => (v === 0 ? 'OFF' : `${v > 0 ? '+' : ''}${v}%`),
   },
   {
@@ -209,16 +218,56 @@ export function decodeLiteAmpSysEx(bytes) {
   if (cmd !== 0x11) return null;
 
   const raw = unpack7(bytes.subarray(5, bytes.length - 1));
-  if (raw.length < 70 || raw[0] !== 1) return null;
+  if (raw.length < 70 || (raw[0] !== 1 && raw[0] !== 2)) return null;
   const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const flags = raw[1];
   const bfList = [64, 128, 256];
 
+  if (raw[0] === 2) {
+    if (raw.length < 76) return null;
+    const readChV2 = (off) => ({
+      amp: raw[off],
+      gateTenths: dv.getUint16(off + 1, true),
+      inputTenths: dv.getInt16(off + 3, true),
+      outPermille: dv.getUint16(off + 5, true),
+      colorPct: raw[off + 7] - 100,
+      delayPct: raw[off + 8],
+    });
+    const eq = [];
+    for (let i = 0; i < 10; i++) eq.push(dv.getInt16(30 + i * 2, true));
+    const recRaw = dv.getUint16(28, true);
+    return {
+      type: 'state',
+      activeCh: flags & 1,
+      muted: (flags & 0x02) !== 0,
+      configBypass: (flags & 0x04) !== 0,
+      eqEnabled: (flags & 0x08) !== 0,
+      sharedPre: (flags & 0x10) !== 0,
+      graphReady: (flags & 0x20) !== 0,
+      inMenu: (flags & 0x40) !== 0,
+      cab: raw[2],
+      blockFrames: bfList[raw[3]] ?? 64,
+      inLevel: raw[4],
+      outLevel: raw[5],
+      cpuPct: raw[6],
+      matchPhase: raw[7] & 0x0f,
+      matchTargetCh: (raw[7] >> 4) & 1,
+      matchTrimActive: (raw[7] & 0x20) !== 0,
+      matchRecValid: (raw[7] & 0x40) !== 0,
+      matchRecPermille: recRaw <= 1000 ? recRaw : null,
+      activePreset: raw[17] & 0x0f,
+      ch: [readChV2(8), readChV2(18)],
+      eq,
+      ampSlots: Array.from(raw.subarray(50, 57)),
+      cabSlots: Array.from(raw.subarray(57, 60)),
+    };
+  }
+
   const readCh = (off) => ({
     amp: raw[off],
     gateTenths: dv.getUint16(off + 1, true),
-    inputHalf: raw[off + 3] - 48,
-    outNorm: raw[off + 4],
+    inputTenths: (raw[off + 3] - 48) * 5,
+    outPermille: raw[off + 4] * 10,
     colorPct: raw[off + 5] - 100,
     delayPct: raw[off + 6],
   });
@@ -242,6 +291,9 @@ export function decodeLiteAmpSysEx(bytes) {
     cpuPct: raw[6],
     matchPhase: raw[7] & 0x0f,
     matchTargetCh: (raw[7] >> 4) & 1,
+    matchTrimActive: (raw[7] & 0x20) !== 0,
+    matchRecValid: (raw[7] & 0x40) !== 0,
+    matchRecPermille: raw[23] <= 100 ? raw[23] * 10 : null,
     activePreset: raw[15] & 0x0f,
     ch: [readCh(8), readCh(16)],
     eq,

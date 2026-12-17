@@ -1,7 +1,7 @@
 // LiteAmp Utility UI ロジック (USB MIDI / Chrome BLE-MIDI / Demo 対応)
 import {
   DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC,
-  outputNormToDb, dbToOutputNorm, encodeExactParam, encodeGetState, encodeSetSlotMap,
+  outputPermilleToDb, encodeExactParam, encodeGetState, encodeSetSlotMap,
   encodeSetGlobalEq, encodeRescanModels, encodeGetPresets, encodeSavePresetNamed,
   encodeLoadPreset, encodeDeletePreset, encodeCC, decodeLiteAmpSysEx,
 } from './liteamp-midi.js';
@@ -30,8 +30,8 @@ const app = {
     cab: 1, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
     matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
+      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
     ampSlots: [23, 24, 25, 26, 27, 28, 29],
@@ -54,10 +54,8 @@ const app = {
   stagedIrMatched: null,
   refIrSamples: null,
   refIrMeta: { kind: 'rock' },
-  lastMatchRender: null,
   logLines: [],
   sendTimers: new Map(),
-  matchCtx: null,
 };
 
 function addLog(dir, bytes, note = '') {
@@ -134,10 +132,8 @@ function handleIncomingMidi(bytes) {
   // LiteAmp 状態スナップショット / プリセット一覧 (F0 7D 4C 41 11 / 12 ...)
   const msg = decodeLiteAmpSysEx(bytes);
   if (msg?.type === 'state') {
-    const prevPhase = app.state.matchPhase ?? 0;
     app.state = msg;
     addLog('RX', bytes, 'STATE_SNAPSHOT');
-    onMatchPhaseUpdate(prevPhase, msg);
     renderAll();
     return;
   }
@@ -176,7 +172,6 @@ async function attachTransport(transport) {
 }
 
 function disconnectDevice() {
-  stopMatchAudioCapture();
   app.bridge?.close();
   app.transport?.close();
   app.bridge = null;
@@ -203,15 +198,15 @@ async function reloadModelSlots() {
 // パラメータ定義と UI 描画
 // ---------------------------------------------------------------------------
 const CH_KNOB_SPECS = [
-  { key: 'gateTenths', idx: 1, label: 'GATE', min: 0, max: 800, step: 10, def: 0,
-    fmt: (v) => (v <= 0 ? 'OFF' : `${((-800 + v) / 10).toFixed(0)} dB`) },
-  { key: 'inputHalf',  idx: 2, label: 'INPUT GAIN', min: -48, max: 24, step: 1, def: 0,
-    fmt: (v) => `${v > 0 ? '+' : ''}${(v * 0.5).toFixed(1)} dB` },
-  { key: 'outNorm',    idx: 3, label: 'OUTPUT', min: 0, max: 100, step: 1, def: 80,
-    fmt: (v) => (v === 0 ? '-INF' : `${outputNormToDb(v) >= 0 ? '+' : ''}${outputNormToDb(v).toFixed(1)} dB`) },
-  { key: 'colorPct',   idx: 4, label: 'COLOR', min: -100, max: 100, step: 2, def: 0,
+  { key: 'gateTenths',   idx: 1, label: 'GATE', min: 0, max: 800, step: 5, def: 0,
+    fmt: (v) => (v <= 0 ? 'OFF' : `${((-800 + v) / 10).toFixed(1)} dB`) },
+  { key: 'inputTenths',  idx: 2, label: 'INPUT GAIN', min: -240, max: 120, step: 1, def: 0,
+    fmt: (v) => `${v > 0 ? '+' : ''}${(v * 0.1).toFixed(1)} dB` },
+  { key: 'outPermille',  idx: 3, label: 'OUTPUT', min: 0, max: 1000, step: 1, def: 800,
+    fmt: (v) => (v === 0 ? '-INF' : `${outputPermilleToDb(v) >= 0 ? '+' : ''}${outputPermilleToDb(v).toFixed(1)} dB`) },
+  { key: 'colorPct',     idx: 4, label: 'COLOR', min: -100, max: 100, step: 1, def: 0,
     fmt: (v) => (v === 0 ? 'OFF' : `${v > 0 ? '+' : ''}${v}%`) },
-  { key: 'delayPct',   idx: 5, label: 'DELAY', min: 0, max: 100, step: 1, def: 0,
+  { key: 'delayPct',     idx: 5, label: 'DELAY', min: 0, max: 100, step: 1, def: 0,
     fmt: (v) => (v === 0 ? 'OFF' : `${v}%`) },
 ];
 
@@ -410,161 +405,6 @@ function renderAll() {
   renderGlobalTab();
 }
 
-function setMatchStatus(text, isWarn = false) {
-  const box = $('matchStatusBox');
-  if (!box) return;
-  box.classList.remove('hidden');
-  box.classList.toggle('warn', !!isWarn);
-  box.textContent = text;
-}
-
-function setMatchStatusFn(renderFn, isWarn = false) {
-  app.lastMatchRender = () => setMatchStatus(renderFn(), isWarn);
-  app.lastMatchRender();
-}
-
-async function refreshAudioInputs() {
-  const sel = $('audioInSelect');
-  if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
-  try {
-    const devs = await navigator.mediaDevices.enumerateDevices();
-    const ins = devs.filter((d) => d.kind === 'audioinput');
-    sel.innerHTML = '';
-    if (!ins.length) {
-      sel.add(new Option(t('match.noAudioIn'), ''));
-      return;
-    }
-    ins.forEach((d, idx) => sel.add(new Option(d.label || t('match.audioInDefault', { idx: idx + 1 }), d.deviceId)));
-    const hit = ins.find((d) => /resona\s*box/i.test(d.label));
-    if (hit) sel.value = hit.deviceId;
-  } catch {
-    sel.innerHTML = `<option value="">${t('match.audioInFail')}</option>`;
-  }
-}
-
-function stopMatchAudioCapture() {
-  const mc = app.matchCtx;
-  if (!mc) return;
-  if (mc.timer) clearInterval(mc.timer);
-  mc.stream?.getTracks().forEach((t) => t.stop());
-  mc.audioCtx?.close().catch(() => {});
-  app.matchCtx = null;
-}
-
-async function runGainMatch(targetCh) {
-  if (!app.transport) {
-    alert(t('match.connectFirst'));
-    return;
-  }
-  stopMatchAudioCapture();
-  const useUsb = $('matchUseUsbAudio').checked && app.transport.kind !== 'demo';
-  const mc = {
-    targetCh,
-    useUsb: false,
-    energy: [0, 0],
-    samples: [0, 0],
-    audioCtx: null,
-    stream: null,
-    analyser: null,
-    buf: null,
-    timer: null,
-  };
-
-  if (useUsb && navigator.mediaDevices?.getUserMedia) {
-    try {
-      const devId = $('audioInSelect').value;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(devId ? { deviceId: { exact: devId } } : {}),
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-      await refreshAudioInputs();
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 2048;
-      src.connect(analyser);
-      const buf = new Float32Array(analyser.fftSize);
-      mc.useUsb = true;
-      mc.audioCtx = audioCtx;
-      mc.stream = stream;
-      mc.analyser = analyser;
-      mc.buf = buf;
-      mc.timer = setInterval(() => {
-        const phase = app.state.matchPhase;
-        if (phase !== 2 && phase !== 4) return;
-        const ch = phase === 2 ? 0 : 1;
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-        mc.energy[ch] += sum;
-        mc.samples[ch] += buf.length;
-      }, 45);
-    } catch (e) {
-      addLog('WARN', [], `USB Audio fallback: ${e.message}`);
-    }
-  }
-
-  app.matchCtx = mc;
-  const dirKey = targetCh === 1 ? 'match.dirLabelB' : 'match.dirLabelA';
-  setMatchStatusFn(() => t('match.started', { label: t(dirKey) }), false);
-  await sendMidi(encodeCC(CC.GAIN_MATCH, targetCh === 1 ? 64 : 127, app.state.global.midiChannel), `MATCH START (${t(dirKey)})`);
-}
-
-async function onMatchPhaseUpdate(prevPhase, snap) {
-  const ph = snap.matchPhase ?? 0;
-  const target = snap.matchTargetCh ?? 1;
-  const targetLabel = target === 1 ? 'CH B' : 'CH A';
-  const refLabel = target === 1 ? 'CH A' : 'CH B';
-
-  if (ph >= 1 && ph <= 4) {
-    $('gainMatchPanel')?.classList.remove('hidden');
-    setMatchStatusFn(() => t('match.statusRunning', { target: targetLabel, ref: refLabel, phase: t(`match.phase.${ph}`) }), false);
-    return;
-  }
-
-  if (ph === 5 && prevPhase !== 5) {
-    const mc = app.matchCtx;
-    if (mc && mc.useUsb && mc.samples[0] > 0 && mc.samples[1] > 0) {
-      const meanA = mc.energy[0] / mc.samples[0];
-      const meanB = mc.energy[1] / mc.samples[1];
-      stopMatchAudioCapture();
-      if (meanA > 1e-8 && meanB > 1e-8) {
-        const diffDb = 10 * Math.log10(meanA / meanB);
-        const rawAdjDb = target === 1 ? diffDb : -diffDb;
-        const adjDb = clamp(rawAdjDb, -18.0, 18.0);
-        const curNorm = snap.ch[target].outNorm;
-        const curDb = outputNormToDb(curNorm);
-        const nextNorm = dbToOutputNorm(curDb + adjDb);
-        const nextDb = outputNormToDb(nextNorm);
-
-        await sendMidi(encodeCC(CC.GAIN_MATCH, 1, app.state.global.midiChannel), 'MATCH CLEAR (applied to OUTPUT)');
-        await sendMidi(encodeExactParam(target * 6 + 3, nextNorm), `OUTPUT ${targetLabel} -> ${nextDb.toFixed(1)}dB (norm=${nextNorm})`);
-        snap.ch[target].outNorm = nextNorm;
-        const p = {
-          target: targetLabel,
-          curDb: curDb.toFixed(1),
-          nextDb: nextDb.toFixed(1),
-          sign: adjDb >= 0 ? '+' : '',
-          adjDb: adjDb.toFixed(2),
-        };
-        setMatchStatusFn(() => t('match.doneUsb', p), false);
-        return;
-      }
-      setMatchStatusFn(() => t('match.doneUsbSilent', { target: targetLabel, ref: refLabel }), true);
-      return;
-    }
-    stopMatchAudioCapture();
-    setMatchStatusFn(() => t('match.doneBoxOnly', { target: targetLabel, ref: refLabel }), false);
-  } else if (ph === 6 && prevPhase !== 6) {
-    stopMatchAudioCapture();
-    setMatchStatusFn(() => t('match.failed'), true);
-  }
-}
-
 function renderPresetBar() {
   const sel = $('presetSelect');
   const inp = $('presetNameInput');
@@ -592,11 +432,6 @@ function renderPresetBar() {
 function renderToneTab() {
   renderPresetBar();
   const st = app.state;
-  const isMatching = st.matchPhase >= 1 && st.matchPhase <= 4;
-  $('btnMatchBtoA').disabled = isMatching;
-  $('btnMatchAtoB').disabled = isMatching;
-  $('btnMatchCancel').classList.toggle('hidden', !isMatching);
-  $('btnMatchClear').disabled = isMatching;
   $('btnSelectChA').classList.toggle('active', st.activeCh === 0);
   $('btnSelectChB').classList.toggle('active', st.activeCh === 1);
   $('panelCh0').classList.toggle('active-ch', st.activeCh === 0);
@@ -1067,8 +902,8 @@ function wireEvents() {
       activeCh: app.state.activeCh & 1,
       cab: clamp(Math.round(app.state.cab ?? 1), 0, 3),
       ch: app.state.ch.map((c) => ({
-        amp: c.amp, gateTenths: c.gateTenths, inputHalf: c.inputHalf,
-        outNorm: c.outNorm, colorPct: c.colorPct, delayPct: c.delayPct,
+        amp: c.amp, gateTenths: c.gateTenths, inputTenths: c.inputTenths,
+        outPermille: c.outPermille, colorPct: c.colorPct, delayPct: c.delayPct,
       })),
     };
     const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
@@ -1086,8 +921,12 @@ function wireEvents() {
       const sanitizeCh = (src, fallback) => ({
         amp: clamp(Math.round(Number(src?.amp ?? fallback.amp)), 0, 6),
         gateTenths: clamp(Math.round(Number(src?.gateTenths ?? fallback.gateTenths)), 0, 800),
-        inputHalf: clamp(Math.round(Number(src?.inputHalf ?? fallback.inputHalf)), -48, 24),
-        outNorm: clamp(Math.round(Number(src?.outNorm ?? fallback.outNorm)), 0, 100),
+        inputTenths: clamp(Math.round(Number(
+          src?.inputTenths ?? (src?.inputHalf != null ? src.inputHalf * 5 : fallback.inputTenths)
+        )), -240, 120),
+        outPermille: clamp(Math.round(Number(
+          src?.outPermille ?? (src?.outNorm != null ? src.outNorm * 10 : fallback.outPermille)
+        )), 0, 1000),
         colorPct: clamp(Math.round(Number(src?.colorPct ?? fallback.colorPct)), -100, 100),
         delayPct: clamp(Math.round(Number(src?.delayPct ?? fallback.delayPct)), 0, 100),
       });
@@ -1104,7 +943,7 @@ function wireEvents() {
       $('presetNameInput').value = cleanName;
       renderAll();
 
-      const keys = ['amp', 'gateTenths', 'inputHalf', 'outNorm', 'colorPct', 'delayPct'];
+      const keys = ['amp', 'gateTenths', 'inputTenths', 'outPermille', 'colorPct', 'delayPct'];
       for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(i, ch0[keys[i]]));
       for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(6 + i, ch1[keys[i]]));
       await sendMidi(encodeExactParam(12, cab));
@@ -1122,23 +961,6 @@ function wireEvents() {
   });
   $('btnCopyAtoB').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 0), 'COPY A->B');
   $('btnCopyBtoA').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 127), 'COPY B->A');
-  $('btnToggleMatchPanel').onclick = () => {
-    $('gainMatchPanel').classList.toggle('hidden');
-    if (!$('gainMatchPanel').classList.contains('hidden')) refreshAudioInputs();
-  };
-  $('btnMatchClose').onclick = () => $('gainMatchPanel').classList.add('hidden');
-  $('btnRefreshAudio').onclick = refreshAudioInputs;
-  $('btnMatchBtoA').onclick = () => runGainMatch(1); // A基準 → BのOutput調整
-  $('btnMatchAtoB').onclick = () => runGainMatch(0); // B基準 → AのOutput調整
-  $('btnMatchCancel').onclick = () => {
-    stopMatchAudioCapture();
-    sendMidi(encodeCC(CC.GAIN_MATCH, 0), 'MATCH CANCEL');
-  };
-  $('btnMatchClear').onclick = () => {
-    stopMatchAudioCapture();
-    setMatchStatusFn(() => t('match.cleared'), false);
-    sendMidi(encodeCC(CC.GAIN_MATCH, 1), 'MATCH CLEAR');
-  };
 
   $('eqEnableChk').onchange = () => sendMidi(encodeExactParam(16, $('eqEnableChk').checked ? 1 : 0), 'EQ ENABLE');
   $('btnEqReset').onclick = async () => {
@@ -1259,10 +1081,8 @@ function applyLanguage(lang = getLang()) {
   buildGlobalTab();
   renderAll();
   updateConnStatus();
-  if (app.lastMatchRender) app.lastMatchRender();
   if (app.stagedNam || app.namError) renderStagedNamInfo();
   if (app.stagedIrProc) recalcIrGainMatch();
-  if (!$('gainMatchPanel')?.classList.contains('hidden')) refreshAudioInputs();
   if (!app.transport) refreshUsbPorts();
 }
 

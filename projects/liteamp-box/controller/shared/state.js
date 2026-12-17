@@ -22,8 +22,8 @@ function makeDefaultState() {
     matchTargetCh: 1,
     activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
+      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
     ampSlots: [23, 24, 25, 26, 27, 28, 29],

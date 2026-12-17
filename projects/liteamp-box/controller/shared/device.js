@@ -8,8 +8,8 @@ function clamp(v, lo, hi) {
 
 function createDemoSimulator(onMessage) {
   const chDefaults = () => [
-    { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
-    { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
+    { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+    { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
   ];
   const st = {
     activeCh: 0,
@@ -35,16 +35,16 @@ function createDemoSimulator(onMessage) {
     cab: i === 2 ? 2 : 1,
     ch: i === 2
       ? [
-          { amp: 2, gateTenths: 0, inputHalf: -12, outNorm: 82, colorPct: -10, delayPct: 20 },
-          { amp: 3, gateTenths: 180, inputHalf: 8, outNorm: 78, colorPct: 30, delayPct: 35 },
+          { amp: 2, gateTenths: 0, inputTenths: -60, outPermille: 820, colorPct: -10, delayPct: 20 },
+          { amp: 3, gateTenths: 180, inputTenths: 40, outPermille: 780, colorPct: 30, delayPct: 35 },
         ]
       : chDefaults(),
   }));
 
   function emitState() {
-    const raw = new Uint8Array(70);
+    const raw = new Uint8Array(76);
     const dv = new DataView(raw.buffer);
-    raw[0] = 1;
+    raw[0] = 2;
     raw[1] =
       (st.activeCh & 1) |
       (st.muted ? 0x02 : 0) |
@@ -59,24 +59,25 @@ function createDemoSimulator(onMessage) {
     raw[6] = st.cpuPct;
     raw[7] = (st.matchPhase & 0x0f) | ((st.matchTargetCh & 1) << 4);
     for (let c = 0; c < 2; c++) {
-      const off = 8 + c * 8;
+      const off = 8 + c * 10;
       const cp = st.ch[c];
       raw[off] = cp.amp;
       dv.setUint16(off + 1, clamp(cp.gateTenths, 0, 800), true);
-      raw[off + 3] = clamp(cp.inputHalf + 48, 0, 72);
-      raw[off + 4] = clamp(cp.outNorm, 0, 100);
-      raw[off + 5] = clamp(cp.colorPct + 100, 0, 200);
-      raw[off + 6] = clamp(cp.delayPct, 0, 100);
+      dv.setInt16(off + 3, clamp(cp.inputTenths, -240, 120), true);
+      dv.setUint16(off + 5, clamp(cp.outPermille, 0, 1000), true);
+      raw[off + 7] = clamp(cp.colorPct + 100, 0, 200);
+      raw[off + 8] = clamp(cp.delayPct, 0, 100);
+      raw[off + 9] = c === 0 ? (st.activePreset & 0x0f) : 0;
     }
-    raw[15] = st.activePreset & 0x0f;
-    for (let i = 0; i < 10; i++) dv.setInt16(24 + i * 2, st.eq[i], true);
-    for (let i = 0; i < 7; i++) raw[44 + i] = 23 + i;
-    for (let i = 0; i < 3; i++) raw[51 + i] = 27 + i;
-    raw[54] = 100;
-    raw[59] = 1;
+    dv.setUint16(28, 0xffff, true);
+    for (let i = 0; i < 10; i++) dv.setInt16(30 + i * 2, st.eq[i], true);
+    for (let i = 0; i < 7; i++) raw[50 + i] = 23 + i;
+    for (let i = 0; i < 3; i++) raw[57 + i] = 27 + i;
     raw[60] = 100;
-    for (let i = 0; i < 5; i++) raw[64 + i] = 30;
-    raw[69] = 24;
+    raw[65] = 1;
+    raw[66] = 100;
+    for (let i = 0; i < 5; i++) raw[70 + i] = 30;
+    raw[75] = 24;
     const pkt = Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x11, ...pack7(raw), 0xf7]);
     queueMicrotask(() => onMessage(pkt));
   }
@@ -102,8 +103,8 @@ function createDemoSimulator(onMessage) {
     const cp = st.ch[ch & 1];
     if (idx === 0) cp.amp = clamp(val, 0, 6);
     else if (idx === 1) cp.gateTenths = clamp(val, 0, 800);
-    else if (idx === 2) cp.inputHalf = clamp(val, -48, 24);
-    else if (idx === 3) cp.outNorm = clamp(val, 0, 100);
+    else if (idx === 2) cp.inputTenths = clamp(val, -240, 120);
+    else if (idx === 3) cp.outPermille = clamp(val, 0, 1000);
     else if (idx === 4) cp.colorPct = clamp(val, -100, 100);
     else if (idx === 5) cp.delayPct = clamp(val, 0, 100);
   }

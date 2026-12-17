@@ -236,9 +236,10 @@ void send_midi_ev(AppState &s, std::initializer_list<uint8_t> bytes, uint32_t po
     ev.u.midi.len = n;
     event(&s, &ev);
 }
-void customize(AppState &s, uint32_t kind, int value = 0) {
+void customize(AppState &s, uint32_t kind, int value = 0, uint32_t time_ms = 0u) {
     resona_app_event ev{};
     ev.kind = RESONA_APP_EV_INPUT;
+    ev.time_ms = time_ms;
     ev.u.input.input = RESONA_INPUT_CUSTOMIZE;
     ev.u.input.kind = kind;
     ev.u.input.value = value;
@@ -288,7 +289,7 @@ bool saw_param(uint32_t h, uint32_t index, float value) {
 }
 bool same_tone(const ChannelParams &a, const ChannelParams &b) {
     return a.amp == b.amp && a.gate_tenths == b.gate_tenths &&
-        a.input_half == b.input_half && a.out_norm == b.out_norm &&
+        a.input_tenths == b.input_tenths && a.out_permille == b.out_permille &&
         a.color_pct == b.color_pct && a.delay_pct == b.delay_pct;
 }
 void clear_trace() { params.clear(); commits.clear(); commit_values.clear(); destroyed.clear(); }
@@ -327,10 +328,10 @@ int main() {
             const auto &cp = s.store.ch[ch];
             assert(s.h_pre[0] == pre && s.h_nam == nam && s.h_post == post);
             assert(values.at({pre, 0}) == cp.gate_tenths * 0.1f);
-            assert(values.at({pre, 1}) == cp.input_half * 0.5f);
+            assert(values.at({pre, 1}) == cp.input_tenths * 0.1f);
             assert(values.at({post, 0}) == cp.color_pct);
             assert(values.at({post, 1}) == cp.delay_pct);
-            assert(values.at({post, 2}) == output_norm_to_db(cp.out_norm));
+            assert(values.at({post, 2}) == output_permille_to_db(cp.out_permille));
             assert(commits.empty() && destroyed.empty() && next_handle == initial_next_handle);
             assert(graph_begins == initial_begins && s.channel_switch == ChannelSwitch::Idle);
             assert(!s.switch_timer_started);
@@ -381,17 +382,17 @@ int main() {
         const auto original_a = s.store.ch[0];
         const auto original_b = s.store.ch[1];
         s.focus = FOC_GATE;
-        adjust_focused_control(&s, 2);
+        adjust_focused_control(&s, 1, 1000u);
         s.focus = FOC_INPUT;
-        adjust_focused_control(&s, 3);
-        assert(s.store.ch[1].gate_tenths == original_b.gate_tenths + 40);
-        assert(s.store.ch[1].input_half == original_b.input_half + 3);
+        adjust_focused_control(&s, 1, 1200u);
+        assert(s.store.ch[1].gate_tenths == original_b.gate_tenths + 5);
+        assert(s.store.ch[1].input_tenths == original_b.input_tenths + 1);
         check_channel(1);
         customize(s, RESONA_EVENT_CLICK);
         assert(s.store.active_ch == 0);
         check_channel(0);
         assert(s.store.ch[0].gate_tenths == original_a.gate_tenths);
-        assert(s.store.ch[0].input_half == original_a.input_half);
+        assert(s.store.ch[0].input_tenths == original_a.input_tenths);
         customize(s, RESONA_EVENT_CLICK);
         check_channel(1);
         frame(&s, kChannelSwitchHoldMs);
@@ -410,7 +411,7 @@ int main() {
         adjust_focused_control(&s, -1);
         assert(s.shared_pre && route_exists(routes, s.h_pre[0], s.h_nam));
         assert(!route_exists(routes, s.h_pre[1], s.h_nam));
-        assert(values.at({s.h_pre[0], 1}) == s.store.ch[1].input_half * 0.5f);
+        assert(values.at({s.h_pre[0], 1}) == s.store.ch[1].input_tenths * 0.1f);
         clear_trace();
         const auto nam = s.h_nam;
         customize(s, RESONA_EVENT_CLICK);
@@ -558,6 +559,9 @@ int main() {
         selector(s, RESONA_EVENT_CLICK);
         for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
         assert(s.match_phase == MatchPhase::Done && s.match_target_ch == 1u);
+        assert(s.match_result_view);
+        selector(s, RESONA_EVENT_CLICK);
+        assert(!s.match_result_view);
         assert(saw_param(post, 16, 0.0f) && saw_param(post, 16, 1.0f));
         assert(saw_param(post, 17, 1.0f) && saw_param(post, 17, 2.0f));
         assert(saw_param(post, 17, 3.0f) && saw_param(post, 17, 5.0f));
@@ -568,6 +572,9 @@ int main() {
         selector(s, RESONA_EVENT_CLICK);
         for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
         assert(s.match_phase == MatchPhase::Done && s.match_target_ch == 0u);
+        assert(s.match_result_view);
+        selector(s, RESONA_EVENT_CLICK);
+        assert(!s.match_result_view);
         assert(saw_param(post, 17, 6.0f) && !saw_param(post, 17, 3.0f));
         // 3. Row 2: CLEAR (4.0f)
         selector(s, RESONA_EVENT_TURN, 1);
@@ -644,19 +651,20 @@ int main() {
         assert(!(input_flags[RESONA_INPUT_CUSTOMIZE] & RESONA_INPUT_DOUBLE));
     }
     {
-        PersistentStore old{};
-        set_defaults(old);
-        old.legacy_dual_mode = 1;
-        old.ch[0].amp = 0;
-        old.ch[1].amp = 1;
-        old.ch[1].input_half = -27;
-        old.active_ch = 1;
+        PersistentStore v2{};
+        set_defaults(v2);
+        v2.legacy_dual_mode = 1;
+        v2.ch[0].amp = 0;
+        v2.ch[1].amp = 1;
+        v2.ch[1].input_tenths = -135;
+        v2.ch[1].out_permille = 835u;
+        v2.active_ch = 1;
         stored_bytes = offsetof(PersistentStore, config);
-        std::memcpy(storage, &old, stored_bytes);
+        std::memcpy(storage, &v2, stored_bytes);
         live_nams.clear();
         AppState s{};
         assert(init(&s, &p) == 0);
-        assert(s.store.active_ch == 1 && s.store.ch[1].input_half == -27);
+        assert(s.store.active_ch == 1 && s.store.ch[1].input_tenths == -135 && s.store.ch[1].out_permille == 835u);
         assert(route_exists(routes, s.h_pre[0], s.h_nam) && route_exists(routes, s.h_pre[1], s.h_nam));
         assert(s.store.config.eq[0] == kEqFields[0].def && !s.store.config.bypass);
         s.store.config.eq[0] = 200;
@@ -665,8 +673,20 @@ int main() {
         live_nams.clear();
         AppState restored{};
         assert(init(&restored, &p) == 0);
-        assert(restored.store.ch[1].input_half == -27 && restored.store.config.eq[0] == 200);
-        assert(restored.store.config.bypass);
+        assert(restored.store.ch[1].input_tenths == -135 && restored.store.ch[1].out_permille == 835u);
+        assert(restored.store.config.eq[0] == 200 && restored.store.config.bypass);
+
+        // 旧マジック 'LA10' の保存データは破棄され安全に v2 デフォルトへリセットされること
+        PersistentStore old_la10{};
+        set_defaults(old_la10);
+        old_la10.magic = 0x4C413130u;
+        old_la10.ch[0].input_tenths = -999;
+        stored_bytes = sizeof(PersistentStore);
+        std::memcpy(storage, &old_la10, stored_bytes);
+        live_nams.clear();
+        AppState reset_s{};
+        assert(init(&reset_s, &p) == 0);
+        assert(reset_s.store.magic == kStoreMagic && reset_s.store.ch[0].input_tenths == -80 && reset_s.store.ch[0].out_permille == 830u);
     }
     {
         // MIDI 全面 CC/PC 制御・チャンネルフィルタ・SysEx 状態同期・動的スロット割当のテスト
@@ -689,12 +709,12 @@ int main() {
         // 1. CC で CH A / B・Active CH・Cab・4-Band EQ・Global Setting を操作
         send_midi_ev(s, {0xB0, 30, 2});    // CH A amp = 2 (JetDrive)
         send_midi_ev(s, {0xB0, 31, 64});   // CH A gate (~403 tenths)
-        send_midi_ev(s, {0xB0, 32, 85});   // CH A input = 0 half-dB (0.0 dB)
-        send_midi_ev(s, {0xB0, 33, 102});  // CH A output = 80 norm (0.0 dB)
+        send_midi_ev(s, {0xB0, 32, 85});   // CH A input = 0 tenths-dB (0.0 dB)
+        send_midi_ev(s, {0xB0, 33, 102});  // CH A output = 800 permille (0.0 dB)
         send_midi_ev(s, {0xB0, 34, 64});   // CH A color = 0%
         send_midi_ev(s, {0xB0, 35, 127});  // CH A delay = 100%
         assert(s.store.ch[0].amp == 2 && s.store.ch[0].gate_tenths > 390 && s.store.ch[0].gate_tenths < 420);
-        assert(s.store.ch[0].input_half == 0 && s.store.ch[0].out_norm == 80);
+        assert(s.store.ch[0].input_tenths == 0 && s.store.ch[0].out_permille == 800u);
         assert(s.store.ch[0].color_pct == 0 && s.store.ch[0].delay_pct == 100);
 
         send_midi_ev(s, {0xB0, 44, 0});    // CH B color = -100%
@@ -733,17 +753,17 @@ int main() {
         send_midi_ev(s, {0xB2, 97, 0});    // OMNI に戻す
         assert(s.midi_channel == 0);
 
-        // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証
+        // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証 (protocol v2: 76 B)
         sent_midi.clear();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_BLE);
         assert(sent_midi.size() == 1 && sent_midi_ports[0] == RESONA_MIDI_BLE);
         const auto &rsp = sent_midi[0];
         assert(rsp.size() > 10 && rsp[0] == 0xF0 && rsp[1] == 0x7D && rsp[2] == 0x4C && rsp[3] == 0x41 && rsp[4] == 0x11 && rsp.back() == 0xF7);
-        uint8_t dec[80]{};
+        uint8_t dec[96]{};
         const size_t dec_len = unpack7_decode(&rsp[5], rsp.size() - 6, dec, sizeof(dec));
-        assert(dec_len == 70);
-        assert(dec[0] == 1 && dec[2] == kCabOff && dec[54] == 77);
-        assert(dec[63] == 1 && dec[64] == 34 && dec[69] == 26);
+        assert(dec_len == 76);
+        assert(dec[0] == 2 && dec[2] == kCabOff && dec[60] == 77);
+        assert(dec[69] == 1 && dec[70] == 34 && dec[75] == 26);
 
         // 4. カスタム SysEx: SET_SLOT_MAP (0x02) -> Amp 枠 0 に CustomBassAmp(slot 10), Cab 枠 0 に MyVintage412(slot 5)
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x02, 0x00, 0x00, 10, 0xF7});
@@ -759,12 +779,12 @@ int main() {
         assert((values[{s.h_pre[0], 2}] == 1.0f));
         assert((values[{s.h_post, 3}] == 2.0f));
 
-        // 5. カスタム SysEx: SET_EXACT_PARAM (0x03) -> ID 2 (CH A input = -27 half-dB)
-        const uint16_t raw_neg27 = static_cast<uint16_t>(static_cast<int16_t>(-27)) & 0x3FFFu;
+        // 5. カスタム SysEx: SET_EXACT_PARAM (0x03) -> ID 2 (CH A input = -135 tenths-dB = -13.5 dB)
+        const uint16_t raw_neg135 = static_cast<uint16_t>(static_cast<int16_t>(-135)) & 0x3FFFu;
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x03, 2,
-                         static_cast<uint8_t>(raw_neg27 & 0x7Fu),
-                         static_cast<uint8_t>((raw_neg27 >> 7) & 0x7Fu), 0xF7});
-        assert(s.store.ch[0].input_half == -27);
+                         static_cast<uint8_t>(raw_neg135 & 0x7Fu),
+                         static_cast<uint8_t>((raw_neg135 >> 7) & 0x7Fu), 0xF7});
+        assert(s.store.ch[0].input_tenths == -135);
 
         // 6. カスタム SysEx: SET_GLOBAL_EQ (0x04)
         uint8_t geq_raw[8] = {0u, 35u, 25u, 30u, 32u, 28u, 27u, 1u};
@@ -847,14 +867,14 @@ int main() {
         // Presets preserve common config (EQ) and slot_map when loading 2ch tone
         s.store.config.eq[0] = 140;
         s.store.slot_map.amp_slot[0] = 12u;
-        s.store.ch[0].input_half = -6;
+        s.store.ch[0].input_tenths = -6;
         s.store.cab = 2u;
         send_midi_ev(s, {0xB0, 18, 1});  // CC 18 Save slot index 1 (P02)
         assert(s.presets.slots[1].valid == 1u && s.presets.active_preset == 1u);
 
         // Modify live tone & common EQ, then load P01 (slot 0) via body PRESETS menu
         s.store.ch[0].amp = 3u;
-        s.store.ch[0].input_half = 10;
+        s.store.ch[0].input_tenths = 50;
         s.store.cab = 0u;
         s.store.config.eq[0] = 200;
         customize(s, RESONA_EVENT_LONG);
@@ -869,16 +889,16 @@ int main() {
 
         // MIDI CC 17 recalls P02
         send_midi_ev(s, {0xB0, 17, 1});
-        assert(s.presets.active_preset == 1u && s.store.ch[0].input_half == -6 && s.store.cab == 2u);
+        assert(s.presets.active_preset == 1u && s.store.ch[0].input_tenths == -6 && s.store.cab == 2u);
 
         // SysEx 0x07 SAVE_PRESET_NAMED ("LEAD DRIVE" -> slot 3) -> replies 0x11 state & 0x12 preset list
         sent_midi.clear();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x07, 3, 'L','E','A','D',' ','D','R','I','V','E', 0xF7});
         assert(s.presets.slots[3].valid == 1u && s.presets.active_preset == 3u);
         assert(sent_midi.size() == 2 && sent_midi[0][4] == 0x11 && sent_midi[1][4] == 0x12);
-        uint8_t st_dec[80]{};
+        uint8_t st_dec[96]{};
         unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, st_dec, sizeof(st_dec));
-        assert(st_dec[15] == 3u);
+        assert(st_dec[17] == 3u);
         uint8_t pl_dec[270]{};
         const size_t pl_len = unpack7_decode(&sent_midi[1][5], sent_midi[1].size() - 6, pl_dec, sizeof(pl_dec));
         assert(pl_len == 257u && pl_dec[0] == 3u);
@@ -897,6 +917,165 @@ int main() {
         const uint8_t before_ap = s.presets.active_preset;
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x08, 15, 0xF7});
         assert(s.presets.active_preset == before_ap);
+    }
+    {
+        // Gain Match live unmute, out_level recommendation, SysEx fields, and preset-load clear
+        std::memset(storage, 0, sizeof(storage));
+        stored_bytes = 0u;
+        AppState s{};
+        setup(s, p, true);
+        s.config_post = true;
+        s.store.ch[0].out_permille = 800u;  // 0.0 dB
+        s.store.ch[1].out_permille = 800u;  // 0.0 dB
+        s.store.config.bypass = 1u;
+        save_preset(&s, 0u, "CLEAN/LEAD", 10u);
+
+        // Open SETTINGS -> CONFIG AUDIO=BYPASS -> GAIN MATCH
+        customize(s, RESONA_EVENT_LONG);
+        assert((s.in_menu && values[{s.h_post, 4u}] == 1.0f));
+        assert(route_exists(routes, RESONA_EFFECT_GUITAR, RESONA_EFFECT_OUTPUT));
+        selector(s, RESONA_EVENT_TURN, MENU_GAIN_MATCH - s.menu_row);
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.config_page == ConfigPage::Match);
+
+        // Start MATCH B TO A: unmutes Post and removes dry bypass while measuring
+        clear_trace();
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.match_phase == MatchPhase::WaitA);
+        assert((values[{s.h_post, 4u}] == 0.0f));
+        assert(!route_exists(routes, RESONA_EFFECT_GUITAR, RESONA_EFFECT_OUTPUT));
+
+        // Phase A (WaitA -> SampleA with out_level=7)
+        s.in_level = 4u;
+        s.out_level = 7u;
+        for (int i = 0; i < 140 && s.match_phase != MatchPhase::WaitB; ++i) frame(&s, 32);
+        assert(s.match_phase == MatchPhase::WaitB);
+
+        // Phase B (WaitB -> SampleB with out_level=4 -> Done)
+        s.out_level = 4u;
+        for (int i = 0; i < 140 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
+        assert(s.match_phase == MatchPhase::Done);
+        assert(s.match_result_view);
+        assert(s.match_trim_active);
+        assert(s.match_rec_valid && s.match_rec_ch == 1u);
+        assert(s.match_rec_delta_half == 36);  // (7 - 4) * 6.0 dB = +18.0 dB -> 36 half-dB
+        assert(s.match_rec_permille == db_to_output_permille(18.0f));
+        assert(s.store.ch[1].out_permille == 800u);  // Box knob itself is not mutated directly
+        // Accidental turn does not dismiss dedicated result screen
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.match_result_view);
+        // Menu mute & bypass restored after stop_match
+        assert((values[{s.h_post, 4u}] == 1.0f));
+        assert(route_exists(routes, RESONA_EFFECT_GUITAR, RESONA_EFFECT_OUTPUT));
+
+        // SysEx STATE_SNAPSHOT v2 reflects trim_active (0x20), rec_valid (0x40), and raw[28..29] = rec_permille
+        sent_midi.clear();
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
+        assert(sent_midi.size() == 1 && sent_midi[0][4] == 0x11);
+        uint8_t dec[96]{};
+        unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, dec, sizeof(dec));
+        assert(dec[0] == 2u);
+        assert((dec[7] & 0x0Fu) == static_cast<uint8_t>(MatchPhase::Done));
+        assert((dec[7] & 0x20u) != 0u && (dec[7] & 0x40u) != 0u);
+        const uint16_t rx_rec = static_cast<uint16_t>(dec[28]) | (static_cast<uint16_t>(dec[29]) << 8);
+        assert(rx_rec == s.match_rec_permille);
+
+        // FSW click (SET OUT): clears live trim, exits config, switches to target CH B, focuses OUTPUT with toast
+        clear_trace();
+        customize(s, RESONA_EVENT_CLICK);
+        assert(!s.in_menu && !s.match_result_view);
+        assert(saw_param(s.h_post, kPostMatchCommand, 4.0f));
+        assert(!s.match_trim_active && !s.match_rec_valid && s.match_phase == MatchPhase::Ready);
+        assert(s.store.active_ch == 1u && s.focus == FOC_OUTPUT);
+        assert(std::strncmp(s.toast, "SET CH B OUT", 12) == 0);
+
+        // Re-open menu, run & verify preset recall clears live match trim and recommendation
+        customize(s, RESONA_EVENT_LONG);
+        selector(s, RESONA_EVENT_TURN, MENU_GAIN_MATCH - s.menu_row);
+        selector(s, RESONA_EVENT_CLICK);
+        selector(s, RESONA_EVENT_CLICK);
+        s.out_level = 7u;
+        for (int i = 0; i < 140 && s.match_phase != MatchPhase::WaitB; ++i) frame(&s, 32);
+        s.out_level = 4u;
+        for (int i = 0; i < 140 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
+        assert(s.match_trim_active && s.match_rec_valid);
+        clear_trace();
+        assert(load_preset(&s, 0u));
+        assert(saw_param(s.h_post, kPostMatchCommand, 4.0f));
+        assert(!s.match_trim_active && !s.match_rec_valid && s.match_phase == MatchPhase::Ready && !s.match_result_view);
+    }
+    {
+        // Enc2 速度連動エンコーダ加速 & 切り返し微調整リセット検証
+        AppState s{};
+        setup(s, p, true);
+        s.config_post = true;
+        uint32_t t = 1000u;
+
+        // 1. ゆっくり回転 (200 ms 間隔): Fine ステップ
+        s.focus = FOC_INPUT;
+        s.store.ch[0].input_tenths = 0;
+        customize(s, RESONA_EVENT_TURN, 1, t);
+        assert(s.store.ch[0].input_tenths == 1);  // +0.1 dB
+
+        s.focus = FOC_OUTPUT;
+        s.store.ch[0].out_permille = 800u;  // 0.0 dB
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);
+        assert(s.store.ch[0].out_permille == 801u);  // +帯域: +1 permille (~+0.12 dB)
+        customize(s, RESONA_EVENT_TURN, -1, t += 200u);
+        assert(s.store.ch[0].out_permille == 800u);  // 方向反転で Fine
+        customize(s, RESONA_EVENT_TURN, -1, t += 200u);
+        assert(s.store.ch[0].out_permille == 797u);  // -帯域: -3 permille (~-0.12 dB)
+
+        s.focus = FOC_GATE;
+        s.store.ch[0].gate_tenths = 0;
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);
+        assert(s.store.ch[0].gate_tenths == 5);  // +0.5 dB
+
+        s.focus = FOC_COLOR;
+        s.store.ch[0].color_pct = 0;
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);
+        assert(s.store.ch[0].color_pct == 1);  // +1%
+
+        s.focus = FOC_DELAY;
+        s.store.ch[0].delay_pct = 0u;
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);
+        assert(s.store.ch[0].delay_pct == 1u);  // +1%
+
+        // 2. 連続高速回転 (25 ms 間隔) -> 加速、直後の逆転 -> 即 Fine リセット
+        s.focus = FOC_INPUT;
+        s.store.ch[0].input_tenths = 0;
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);  // +1 -> 1 (Fine)
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // +5 -> 6 (Normal)
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // +10 -> 16 (Fast)
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // +10 -> 26 (Fast, streak 2->3)
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // +25 -> 51 (Turbo, streak >=3)
+        assert(s.store.ch[0].input_tenths == 51);
+        // 高速回転の直後に逆回転 1 クリック -> 即 Fine (-1)
+        customize(s, RESONA_EVENT_TURN, -1, t += 25u);
+        assert(s.store.ch[0].input_tenths == 50);
+
+        // 3. AMP / CAB は複数デテントや高速回転でも 1 クリック 1 モデル固定
+        s.focus = FOC_AMP;
+        s.store.ch[0].amp = 0u;
+        customize(s, RESONA_EVENT_TURN, 4, t += 25u);
+        assert(s.store.ch[0].amp == 4u % kNumAmps);
+        s.focus = FOC_CAB;
+        s.store.cab = 0u;
+        customize(s, RESONA_EVENT_TURN, 3, t += 25u);
+        assert(s.store.cab == 3u);
+
+        // 4. EQ 画面でのゆっくり回転 vs 高速回転
+        customize(s, RESONA_EVENT_LONG);
+        selector(s, RESONA_EVENT_TURN, MENU_EQ_EDIT - s.menu_row);
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.config_page == ConfigPage::Eq);
+        s.eq_row = 1u;  // LOW GAIN (0.5 dB 単位)
+        s.store.config.eq[1] = 0;
+        customize(s, RESONA_EVENT_TURN, 1, t += 200u);  // Fine: +1
+        assert(s.store.config.eq[1] == 1);
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // Normal: +2 -> 3
+        customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // Fast: +4 -> 7
+        assert(s.store.config.eq[1] == 7);
     }
     assert(reboots == 0);
 }

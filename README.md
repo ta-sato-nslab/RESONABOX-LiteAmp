@@ -1,6 +1,6 @@
 # RESONABOX-LiteAmp
 
-NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App（`v1.0.0`）として構成したリポジトリです。Resona Lab 標準構成（同梱アルゴリズム＋内蔵 Mobile/Web コントローラ＋Community 用 README/カバー画像）に対応しています。
+NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App（`v1.1.0`）として構成したリポジトリです。Resona Lab 標準構成（同梱アルゴリズム＋内蔵 Mobile/Web コントローラ＋Community 用 README/カバー画像）に対応しています。
 
 - **オンライン Web コントロールツール（GitHub Pages）**: <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>（アプリ不要でブラウザからリアルタイム編集・16 プリセット管理・NAM/IR 入替・IR ゲインマッチ・グローバル設定が可能、`?demo=1` で実機なしデモ可）
 
@@ -9,8 +9,8 @@ NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX �
 | パス | 内容 |
 | --- | --- |
 | `projects/liteamp-box` | Box App 本体（2ch UI・16 プリセット・切替バナー/白色 LED・MIDI/SysEx・Creator Lab プロジェクト） |
-| `projects/liteamp-box/algorithms/liteamp-pre` | 同梱 Pre モジュール `1.0.0`（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
-| `projects/liteamp-box/algorithms/liteamp-post` | 同梱 Post モジュール `1.0.0`（10 Hz DC ブロッカー / 18 kHz LPF / 4-Band EQ / COLOR / Delay / Output / Gain Match / Mute） |
+| `projects/liteamp-box/algorithms/liteamp-pre` | 同梱 Pre モジュール `1.1.0`（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
+| `projects/liteamp-box/algorithms/liteamp-post` | 同梱 Post モジュール `1.1.0`（10 Hz DC ブロッカー / 18 kHz LPF / 4-Band EQ / COLOR / Delay / Output / Gain Match / Mute） |
 | `projects/liteamp-box/controller` | Creator Lab 同梱コントローラ（モバイル Bluetooth MIDI / デスクトップ Web MIDI） |
 | `projects/liteamp-box/images` | Resona Lab 用カバー画像（`cover.png`）および画面スクリーンショット |
 | `library/nam/liteamp` | LiteAmp NAM モデル 7 種 |
