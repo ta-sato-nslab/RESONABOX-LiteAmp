@@ -8,9 +8,34 @@
   Comments like this one are not shown on the page.
 -->
 
-RESONA BOX 向けの 2 チャンネル NAM アンプシミュレーター Box App です。**LiteAmp Pre**（`0.9.0`）と **LiteAmp Post**（`0.9.2`）を同梱し、Creator Lab モバイル／デスクトップコントローラおよび外部 MIDI 連携にも対応しています。
+RESONA BOX 向けの 2 チャンネル NAM アンプシミュレーター Box App です。**LiteAmp Pre**（`0.9.0`）と **LiteAmp Post**（`0.9.2`）を同梱し、2 つのチャンネルをフットスイッチ感覚で切り替えながら直感的に音作りができます。Creator Lab モバイル／Web コントローラおよび外部 MIDI 連携にも対応しています。
 
 ![LiteAmp メイン画面](images/main.png)
+
+## 注意事項（導入前のお願い）
+
+- **本体の NAM / IR スロットは必ず事前にバックアップしてください**:
+  LiteAmp は専用ストレージではなく、**RESONA BOX 本体の NAM スロット（既定: 24〜30）および Cab IR スロット（既定: 28〜30）** を参照・共有して動作します。LiteAmp 用に好みの NAM モデルや Cab IR を入れ替えて使用すると **本体の NAM / IR スロットが上書き** されるため、導入やモデル入れ替えの前に **Resona Lab 等で本体のモデルおよびプリセット一式を事前にバックアップしておくこと** を強く推奨します。
+- 同梱のサウンドモジュール（**LiteAmp Pre 0.9.0** / **LiteAmp Post 0.9.2**）は Resona Lab からインストールする際にアプリと一緒に自動で導入されます。
+
+## 主な機能（Features）
+
+- **独立 2 チャンネル（CH A / CH B）＋共通キャビネット IR（OFF 対応）**:
+  CH A・CH B それぞれで独立して **AMP**（7 枠）・**GATE**・**INPUT**・**OUTPUT**・**COLOR**・**DELAY** を設定でき、出力段には共通の **CAB**（3 枠＋**OFF**）を備えています。
+- **シームレスなチャンネル切替＆視覚フィードバック**:
+  - 両チャンネルで同じアンプを選んでいる場合、演奏中の NAM インスタンスを維持したままパラメータのみを即座に切り替えます。異なるアンプを選んだ場合も待機経路の自動確保と、切替元 Delay 残響の自然な減衰に対応しています。
+  - CH A / CH B 切替時に約 1 秒間の大型チャンネルバナーを表示します。両チャンネルが同じアンプの場合は CH B 側のバナーと本体 RGB LED を **白色（`WHITE`）** で強調表示し、現在のチャンネルを一目で識別できます。
+- **2ch 専用 16 プリセット管理（`P01`〜`P16`）**:
+  CH A / CH B の音色と共通 Cab 設定を 16 スロットへ保存・呼び出し・削除できます（コントローラおよび MIDI からは 12 文字までの ASCII 名前付き保存にも対応）。
+- **LiteAmp 専用 Pre / Post DSP ステージ**:
+  - **LiteAmp Pre（`0.9.0`）**: 無増幅のギター入力でも扱いやすい 1 ノブノイズゲート、`-24.0`〜`+12.0 dB` Input Gain、ゲイン連動 Pre-NAM EQ。
+  - **LiteAmp Post（`0.9.2`）**: `COLOR` トーンシェーパー、1 ノブのアナログ風 `DELAY`、A/B 共通の 4-Band パラメトリック EQ、さらに無入力時の残留ノイズと DC オフセットを抑制する 10 Hz DC ブロッカー＋18 kHz LPF を搭載。
+- **Auto Gain Match（A 基準→B / B 基準→A）**:
+  基準にしたいチャンネルを選び、同じフレーズを弾くだけで音量を計測し、対象チャンネルの `OUTPUT` 値を自動調整します（最大 18 dB 補正、`CLEAR` で解除）。
+- **実用ユーティリティ**:
+  レイテンシ設定（`64` / `128` / `256` frames）、設定メニュー開中の音声設定（`MUTE` / `DRY BYPASS`、USB・Bluetooth 伴奏は継続再生）、チャンネル間コピー（`A → B` / `B → A`）。
+- **Creator Lab コントローラ & 外部 MIDI フル連携**:
+  内蔵の **Creator Lab モバイル（Bluetooth MIDI）／Web コントローラ** および外部 MIDI CC / SysEx により、チャンネル切替、全ノブ、AMP/CAB、16 プリセット、4-Band EQ、Auto Gain Match をリアルタイムにリモート編集できます。
 
 ## How to use it
 
