@@ -1,4 +1,4 @@
-﻿// LiteAmp for RESONA BOX (org.nslab.liteamp-box)
+// LiteAmp for RESONA BOX (org.nslab.liteamp-box)
 // Developer: n-s-lab.tokyo
 //
 // Architecture:
