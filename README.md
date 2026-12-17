@@ -12,14 +12,19 @@ NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX �
 | `library/nam/liteamp` | LiteAmp NAM モデル 7 種 |
 | `library/ir/liteamp` | Cab IR 3 種（Rock / Straight / Vintage） |
 | `library/rpk/custom` | ビルド済み `.rpk` |
-| `scripts` | 起動 / 純正 App 復帰 / Pre・Post 更新 |
+| `scripts` | 起動 / 純正 App 復帰 / Pre・Post 更新 / Webユーティリティ起動 |
+| `web` | ブラウザ用ユーティリティ（USB/BLE MIDI・リアルタイム編集・NAM/IR 入替・ゲインマッチ） |
 | `docs/liteamp-box-spec.md` | 仕様と実機検証結果 |
+| `docs/liteamp-midi.md` | 外部 MIDI CC/PC アサイン一覧・SysEx・Web ユーティリティ仕様 |
 
 ## 使い方（Creator Lab / `resona-lab` 必須、FW v1.06 で確認）
 1. NAM 24〜30、IR 28〜30 に付属モデルを取り込み、Preset 49 に LiteAmp Pre、Preset 50 に LiteAmp Post を入れる
 2. `scripts/use-liteamp.ps1` で Box App を起動
 3. 純正 App に戻す: `scripts/use-factory.ps1`
 4. Pre / Post を更新: `scripts/update-liteamp-post.ps1 pre|post`
+5. PC ユーティリティ起動:
+   - **ローカル**: `scripts/start-utility.ps1`（`http://localhost:8765/`）
+   - **GitHub Pages (HTTPS)**: リポジトリの `Settings → Pages → Source: GitHub Actions` を有効にすると [`.github/workflows/pages.yml`](.github/workflows/pages.yml) により `web/` が自動公開され、ブラウザだけで Web MIDI / Chrome Bluetooth MIDI がそのまま動作します（`?demo=1` で実機なしデモ可）
 
 詳細は [docs/liteamp-box-spec.md](docs/liteamp-box-spec.md) を参照。`ResonaLab/` 本体と実機バックアップは含みません。
 

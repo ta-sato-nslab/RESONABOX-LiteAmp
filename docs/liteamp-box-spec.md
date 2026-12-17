@@ -233,6 +233,11 @@ PC 版の「左右端メーター＋上段 AMP/CAB＋中段ノブ一列＋下段
 
 - EQ 編集中の Enc2 短押しで、A/B 共通の EQ をオン／オフする。画面上部の状態表示も切り替わる。Enc2 のダブルタップでは選択中のツマミを初期値に戻す。
 
+
+### LiteAmp 0.9.1 全面 MIDI 連携・動的スロット & Web ユーティリティ
+- 全パラメータ（CH A/B、Shared Cab、Mute、4-Band EQ、Global Settings、Global 5-Band EQ）を MIDI CC / PC およびカスタム SysEx (`F0 7D 4C 41`) に対応（詳細は [liteamp-midi.md](liteamp-midi.md)）。
+- 実機 30 スロットの NAM / IR を動的にスキャンし、実機画面表示名・任意枠へのアサイン・`Bass` / `Vintage` 名称連動補正に対応。
+- HTML ユーティリティ（`web/`）と起動スクリプト（[start-utility.ps1](../scripts/start-utility.ps1)）を追加。USB MIDI / Chrome Web Bluetooth BLE-MIDI で接続し、ブラウザ完結の `.nam` 変換と IR ゲインマッチ＋FFT 比較、実機スロット直接書き込みが可能。
 ### 運用スクリプト
 - [use-liteamp.ps1](../scripts/use-liteamp.ps1): LiteAmp Box を起動
 - [use-factory.ps1](../scripts/use-factory.ps1): 純正Appに復帰（スマホ Lab Control / 通常プリセット運用）

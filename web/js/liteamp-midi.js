@@ -1,0 +1,186 @@
+// LiteAmp Box App MIDI CC / PC 定義 & カスタム SysEx (F0 7D 4C 41) プロトコル
+
+export const LITEAMP_SYSEX_HEAD = [0xf0, 0x7d, 0x4c, 0x41]; // 7D 'L' 'A'
+
+export const DEFAULT_AMP_PALETTE = [
+  { id: 0, defaultName: 'BuzzHigain',   color: '#D3A34A' },
+  { id: 1, defaultName: 'GreatBasspre', color: '#FFE04D' },
+  { id: 2, defaultName: 'JetDrive',     color: '#3F9CFF' },
+  { id: 3, defaultName: 'JuiceFuzz',    color: '#FF8A22' },
+  { id: 4, defaultName: 'JuiceHigain',  color: '#FF8A22' },
+  { id: 5, defaultName: 'SonicDrive',   color: '#FF4055' },
+  { id: 6, defaultName: 'VirtualFuzz',  color: '#28E0A5' },
+];
+
+export const DEFAULT_CAB_NAMES = ['Rock', 'Straight', 'Vintage', 'OFF'];
+
+export const EQ_FIELDS = [
+  { key: 'lowHz',   band: 'LOW',   label: 'Low Freq',   unit: 'Hz', min: 20,   max: 500,   def: 120,  cc: 51, exactId: 17, log: true },
+  { key: 'lowDb',   band: 'LOW',   label: 'Low Gain',   unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 52, exactId: 18, scale: 0.5 },
+  { key: 'highHz',  band: 'HIGH',  label: 'High Freq',  unit: 'Hz', min: 1000, max: 16000, def: 4000, cc: 53, exactId: 19, log: true },
+  { key: 'highDb',  band: 'HIGH',  label: 'High Gain',  unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 54, exactId: 20, scale: 0.5 },
+  { key: 'mid1Hz',  band: 'MID 1', label: 'Mid 1 Freq', unit: 'Hz', min: 40,   max: 12000, def: 350,  cc: 55, exactId: 21, log: true },
+  { key: 'mid1Db',  band: 'MID 1', label: 'Mid 1 Gain', unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 56, exactId: 22, scale: 0.5 },
+  { key: 'mid1Q',   band: 'MID 1', label: 'Mid 1 Q',    unit: '',   min: 3,    max: 80,    def: 10,   cc: 57, exactId: 23, scale: 0.1 },
+  { key: 'mid2Hz',  band: 'MID 2', label: 'Mid 2 Freq', unit: 'Hz', min: 40,   max: 12000, def: 1800, cc: 58, exactId: 24, log: true },
+  { key: 'mid2Db',  band: 'MID 2', label: 'Mid 2 Gain', unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 59, exactId: 25, scale: 0.5 },
+  { key: 'mid2Q',   band: 'MID 2', label: 'Mid 2 Q',    unit: '',   min: 3,    max: 80,    def: 10,   cc: 60, exactId: 26, scale: 0.1 },
+];
+
+export const CC = Object.freeze({
+  ACTIVE_CH: 10,
+  CAB: 11,
+  MUTE: 12,
+  CONFIG_BYPASS: 13,
+  SAVE: 14,
+  COPY_TONE: 15,
+  GAIN_MATCH: 16,
+  // Active CH (20..25), CH A (30..35), CH B (40..45)
+  CH_A_BASE: 30,
+  CH_B_BASE: 40,
+  EQ_ENABLE: 50,
+  EQ_FIELD_BASE: 51,
+  // Legacy aliases
+  CH_SWITCH_LEGACY: 80,
+  MUTE_TOGGLE_LEGACY: 81,
+  // Global settings (90..98)
+  GLOBAL_VOLUME: 90,
+  GLOBAL_BYPASS: 91,
+  GLOBAL_INPUT_GAIN: 92,
+  GLOBAL_LOOPBACK: 93,
+  GLOBAL_USB_VOL: 94,
+  GLOBAL_BT_ENABLE: 95,
+  GLOBAL_BT_VOL: 96,
+  GLOBAL_MIDI_CH: 97,
+  GLOBAL_BLOCK_FRAMES: 98,
+  DUMP_STATE: 102,
+});
+
+export function pack7(raw) {
+  const out = [];
+  for (let g = 0; g < raw.length; g += 7) {
+    const end = Math.min(g + 7, raw.length);
+    let prefix = 0;
+    for (let b = 0; b < end - g; b++) {
+      if (raw[g + b] & 0x80) prefix |= (1 << b);
+    }
+    out.push(prefix);
+    for (let b = 0; b < end - g; b++) out.push(raw[g + b] & 0x7f);
+  }
+  return Uint8Array.from(out);
+}
+
+export function unpack7(data) {
+  const out = [];
+  let i = 0;
+  while (i < data.length) {
+    const prefix = data[i++];
+    for (let b = 0; b < 7 && i < data.length; b++) {
+      out.push(data[i++] | (((prefix >> b) & 1) << 7));
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+export function outputNormToDb(normPct) {
+  if (normPct <= 0) return -96.0;
+  const x = normPct * 0.01;
+  if (x <= 0.20) {
+    const amp = Math.pow(10, -24 / 20) * (x / 0.20);
+    return amp <= 1.6e-5 ? -96.0 : Math.max(-96.0, 20 * Math.log10(amp));
+  }
+  if (x <= 0.80) return -24.0 + (x - 0.20) * 40.0;
+  return (x - 0.80) * 120.0;
+}
+
+// 14-bit signed SysEx SET_EXACT_PARAM (cmd = 0x03)
+export function encodeExactParam(targetId, value) {
+  const v = Math.round(value) & 0x3fff;
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x03, targetId & 0x7f, v & 0x7f, (v >> 7) & 0x7f, 0xf7]);
+}
+
+export function encodeGetState() {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x01, 0xf7]);
+}
+
+export function encodeSetSlotMap(kind, idx, slot) {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x02, kind & 1, idx & 0x7f, slot & 0x7f, 0xf7]);
+}
+
+export function encodeSetGlobalEq(enabled, bandsHalfDb, levelHalfDb, persist = 1) {
+  const raw = new Uint8Array(8);
+  raw[0] = enabled ? 1 : 0;
+  for (let i = 0; i < 5; i++) raw[1 + i] = Math.max(0, Math.min(60, Math.round(bandsHalfDb[i]) + 30));
+  raw[6] = Math.max(0, Math.min(48, Math.round(levelHalfDb) + 24));
+  raw[7] = persist ? 1 : 0;
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x04, ...pack7(raw), 0xf7]);
+}
+
+export function encodeRescanModels() {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x05, 0xf7]);
+}
+
+export function encodeCC(cc, val, channel = 0) {
+  const ch = channel >= 1 && channel <= 16 ? (channel - 1) : 0;
+  return Uint8Array.from([0xb0 | ch, cc & 0x7f, Math.max(0, Math.min(127, Math.round(val)))]);
+}
+
+export function decodeLiteAmpSysEx(bytes) {
+  if (bytes.length < 7 || bytes[0] !== 0xf0 || bytes[bytes.length - 1] !== 0xf7) return null;
+  if (bytes[1] !== 0x7d || bytes[2] !== 0x4c || bytes[3] !== 0x41) return null;
+  if (bytes[4] !== 0x11) return null;
+
+  const raw = unpack7(bytes.subarray(5, bytes.length - 1));
+  if (raw.length < 70 || raw[0] !== 1) return null;
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const flags = raw[1];
+  const bfList = [64, 128, 256];
+
+  const readCh = (off) => ({
+    amp: raw[off],
+    gateTenths: dv.getUint16(off + 1, true),
+    inputHalf: raw[off + 3] - 48,
+    outNorm: raw[off + 4],
+    colorPct: raw[off + 5] - 100,
+    delayPct: raw[off + 6],
+  });
+
+  const eq = [];
+  for (let i = 0; i < 10; i++) eq.push(dv.getInt16(24 + i * 2, true));
+
+  return {
+    type: 'state',
+    activeCh: flags & 1,
+    muted: (flags & 0x02) !== 0,
+    configBypass: (flags & 0x04) !== 0,
+    eqEnabled: (flags & 0x08) !== 0,
+    sharedPre: (flags & 0x10) !== 0,
+    graphReady: (flags & 0x20) !== 0,
+    inMenu: (flags & 0x40) !== 0,
+    cab: raw[2],
+    blockFrames: bfList[raw[3]] ?? 64,
+    inLevel: raw[4],
+    outLevel: raw[5],
+    cpuPct: raw[6],
+    ch: [readCh(8), readCh(16)],
+    eq,
+    ampSlots: Array.from(raw.subarray(44, 51)),
+    cabSlots: Array.from(raw.subarray(51, 54)),
+    global: {
+      volume: raw[54],
+      bypass: raw[55] !== 0,
+      inputGain: raw[56] - 20,
+      loopback: raw[57] !== 0,
+      usbVolume: raw[58],
+      btEnable: raw[59] !== 0,
+      btVolume: raw[60],
+      midiChannel: raw[61],
+      blockFrames: bfList[raw[62]] ?? 64,
+    },
+    globalEq: {
+      enabled: raw[63] !== 0,
+      bands: Array.from(raw.subarray(64, 69), (v) => v - 30),
+      level: raw[69] - 24,
+    },
+  };
+}

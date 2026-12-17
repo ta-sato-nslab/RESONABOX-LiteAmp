@@ -1,0 +1,120 @@
+# LiteAmp Box 外部 MIDI アサイン & Web ユーティリティ仕様
+
+対象: `LiteAmp Box v0.9.1` (`org.nslab.liteamp-box`) / HTML ユーティリティ (`web/`)
+
+## 1. 受信仕様
+- **受信ポート**: USB MIDI・Bluetooth MIDI (BLE-MIDI)・UART MIDI すべてを受信。
+- **受信チャンネル**: 本体設定 `RESONA_SETTING_MIDI_CHANNEL` に従う（`0 = OMNI` 全チャンネル受信、`1..16` = 指定チャンネルのみ）。カスタム SysEx はチャンネル非依存で常に受信。
+
+## 2. Program Change (PC) アサイン
+
+| PC 番号 | 動作 | 備考 |
+|---:|---|---|
+| `0` | CH A に切り替え | オートゲインマッチ測定中は無視 |
+| `1` | CH B に切り替え | オートゲインマッチ測定中は無視 |
+| `2`〜`8` | アクティブ CH の AMP 枠 `1`〜`7` を選択 | `2`→枠1、`8`→枠7 |
+
+## 3. Control Change (CC) アサイン
+
+### 3-1. システム・共通コントロール
+| CC# | パラメータ | 値域とマッピング | 備考 |
+|---:|---|---|---|
+| `10` | Active CH | `0..63`=CH A / `64..127`=CH B | `CC 64` / `CC 80` と互換 |
+| `11` | Shared Cab | `0..2`=CAB 枠1〜3 / `3..127`=OFF | A/B 共通 |
+| `12` | Output Mute | `0..63`=解除 / `64..127`=MUTE | 状態指定 |
+| `13` | Config Bypass | `0..63`=OFF / `64..127`=DRY BYPASS | |
+| `14` | Persistent Save | `64..127` で現在状態を本体フラッシュへ保存 | |
+| `15` | Copy Tone | `0..63`=A→B コピー / `64..127`=B→A コピー | |
+| `16` | Auto Gain Match | `0`=キャンセル / `1`=補正解除 / `64..127`=測定開始 | |
+| `64`, `80` | Active CH (互換) | `0..63`=CH A / `64..127`=CH B | `CC 10` の別名 |
+| `81` | Mute トグル (互換) | `64..127` でトグル | |
+| `102` | 全状態 SysEx 要求 | 任意の値で `STATE_SNAPSHOT (0x11)` を返信 | 双方向同期開始 |
+
+### 3-2. チャンネル別パラメータ（Active CH: `20..25` / CH A 固定: `30..35` / CH B 固定: `40..45`）
+
+| オフセット | Active CH | CH A | CH B | 項目 | 値域マッピング |
+|---:|---:|---:|---:|---|---|
+| `+0` | `20` | `30` | `40` | AMP 枠選択 | `0..6` (枠1〜7、6超は枠7にクランプ) |
+| `+1` | `21` | `31` | `41` | Noise Gate | `0`=OFF、`1..127` → `-79..-0 dB` (`gate_tenths 0..800`) |
+| `+2` | `22` | `32` | `42` | Input Gain | `0..127` → `-24.0..+12.0 dB` (`val=85` が `0.0 dB`) |
+| `+3` | `23` | `33` | `43` | Output Level | `0..127` → OutputTaper `0..100` (`val=102` が `0.0 dB`) |
+| `+4` | `24` | `34` | `44` | Color | `0..127` → `-100..+100%` (`val=64` が `OFF (0%)`) |
+| `+5` | `25` | `35` | `45` | Analog Delay | `0..127` → `0..100%` (`val=0` が `OFF`) |
+
+### 3-3. Post 4-Band EQ (`50..60`, A/B 共通)
+| CC# | 項目 | 範囲 | マッピング |
+|---:|---|---|---|
+| `50` | 4-Band EQ ON/OFF | ON / OFF | `0..63`=OFF / `64..127`=ON |
+| `51` | Low Shelf Freq | `20..500 Hz` | 対数スケール |
+| `52` | Low Shelf Gain | `-12.0..+12.0 dB` | `val=64` が `0.0 dB`（0.5 dB 単位） |
+| `53` | High Shelf Freq | `1000..16000 Hz` | 対数スケール |
+| `54` | High Shelf Gain | `-12.0..+12.0 dB` | `val=64` が `0.0 dB` |
+| `55` | Mid 1 Freq | `40..12000 Hz` | 対数スケール |
+| `56` | Mid 1 Gain | `-12.0..+12.0 dB` | `val=64` が `0.0 dB` |
+| `57` | Mid 1 Q | `0.3..8.0` | リニア (`3..80`) |
+| `58` | Mid 2 Freq | `40..12000 Hz` | 対数スケール |
+| `59` | Mid 2 Gain | `-12.0..+12.0 dB` | `val=64` が `0.0 dB` |
+| `60` | Mid 2 Q | `0.3..8.0` | リニア (`3..80`) |
+
+### 3-4. 本体のグローバル設定 (`90..98`)
+| CC# | プラットフォーム設定 ID | 項目 | 値域 |
+|---:|---|---|---|
+| `90` | `RESONA_SETTING_VOLUME` | Master Volume | `0..100` |
+| `91` | `RESONA_SETTING_BYPASS` | Global Dry Bypass | `0..63`=OFF / `64..127`=ON |
+| `92` | `RESONA_SETTING_INPUT_GAIN` | Hardware Input Gain | `0..127` → `-20..+20 dB` (`val=64` が `0 dB`) |
+| `93` | `RESONA_SETTING_LOOPBACK` | USB Loopback | `0..63`=OFF / `64..127`=ON |
+| `94` | `RESONA_SETTING_USB_VOLUME` | USB Audio Volume | `0..100` |
+| `95` | `RESONA_SETTING_BT_ENABLE` | Bluetooth Enable | `0..63`=OFF / `64..127`=ON |
+| `96` | `RESONA_SETTING_BT_VOLUME` | Bluetooth Volume | `0..100` |
+| `97` | `RESONA_SETTING_MIDI_CHANNEL` | MIDI 受信チャンネル | `0`=OMNI、`1..16`=CH 1..16 |
+| `98` | `RESONA_SETTING_BLOCK_FRAMES` | ブロックサイズ (遅延) | `0`=64 / `1`=128 / `2..127`=256 frames |
+
+---
+
+## 4. カスタム SysEx プロトコル (`F0 7D 4C 41 <cmd> ... F7`)
+ファームウェア予約ヘッダ (`F0 7D 4E 43`) とは独立した非商用 ID `7D 4C 41` (`"LA"`) を使用。
+
+| Cmd | 方向 | 名称 | ペイロードと動作 |
+|---:|---|---|---|
+| `0x01` | Host → Box | `GET_STATE` | 空。`0x11` で全状態を返送し、双方向自動プッシュ同期を有効化 |
+| `0x02` | Host → Box | `SET_SLOT_MAP` | `[kind(0:NAM/1:IR), frame_idx, slot(0..29)]` で枠と実機スロットの紐付けを変更し即反映 |
+| `0x03` | Host → Box | `SET_EXACT_PARAM` | `[target_id, lo7, hi7]` (14-bit 符号付き整数)。量子化誤差ゼロの精密設定 |
+| `0x04` | Host → Box | `SET_GLOBAL_EQ` | `pack7([enabled, b0..b4(+30), level(+24), persist])` で本体 5-Band EQ を変更 |
+| `0x05` | Host → Box | `RESCAN_MODELS` | モデル再スキャン＋音声エンジン再構築＋`0x11` 返信（モデル転送完了後に呼ぶ） |
+| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(70 bytes)`。App状態・CH A/B・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
+
+### `SET_EXACT_PARAM (0x03)` の `target_id` 一覧
+- `0..5`: CH A (`0:amp, 1:gate_tenths, 2:input_half, 3:out_norm, 4:color_pct, 5:delay_pct`)
+- `6..11`: CH B（同順）
+- `12`: Shared Cab (`0..3`) / `13`: Active CH (`0..1`) / `14`: Mute (`0..1`) / `15`: Config Bypass (`0..1`) / `16`: 4-Band EQ Enable (`0..1`)
+- `17..26`: Post 4-Band EQ (`eq[0..9]`, 実値そのまま)
+- `27..35`: Global Settings (`RESONA_SETTING_VOLUME(1)..BLOCK_FRAMES(9)`)
+
+---
+
+## 5. HTML ユーティリティアプリ (`web/`) の使い方
+
+### 起動手順（ローカル / GitHub Pages）
+
+#### GitHub Pages で使う場合（推奨）
+- GitHub リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定すると、[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) により `web/` ディレクトリが自動公開されます。
+- 公開 URL（`https://<user>.github.io/RESONABOX-LiteAmp/`）は HTTPS 配信となるため、ローカルサーバーを立てずに Chrome の Web MIDI / Bluetooth MIDI 機能をそのまま利用できます。
+
+#### ローカルサーバーで起動する場合
+Chrome の Web MIDI API / Web Bluetooth API は `localhost` または `https` 上でのみ動作するため、ローカルサーバー経由で開きます。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File f:\ResonaBox\scripts\start-utility.ps1
+```
+（実機無しで UI・変換を試す場合は `-Demo` オプションを付けます）
+
+### USB MIDI / Bluetooth MIDI 接続
+- **USB MIDI**: 「USB MIDI 接続」をクリック（`Resona Box` ポートを自動選択、システム MIDI 許可を「許可」）。
+- **Bluetooth MIDI (Chrome)**: 本体の Bluetooth が ON の状態で「Bluetooth MIDI (Chrome)」をクリックし、一覧から `Resona Box Midi` を選択してペアリング。
+
+### NAM / IR 入れ替えとブラウザ内ゲインマッチ
+1. **NAM 入れ替え**: `.nam`（48 kHz A2-Lite 1871重み / `SlimmableContainer` 対応）または `.na2l` をドロップするとブラウザ内で即時に `NA2L (7,516 B)` へ変換し、`ResonaBridge` 経由で任意スロットへ直接転送します。
+2. **IR 入れ替え & ゲインマッチ**:
+   - `.wav` をドロップするとブラウザ内で 48 kHz モノラル変換＋先頭無音自動トリム＋1024 サンプル切り出しを実行。
+   - **基準 IR**（標準 Rock 基準 / 実機任意スロットから直接取得 / ローカル WAV）とのエネルギー差を「ギター帯域 (100Hz–5kHz)」または「広帯域 RMS」で自動算出し、波形と FFT 周波数特性を重ねて確認できます。
+   - そのまま任意スロットへ書き込み、LiteAmp の `CAB枠 1〜3` へ即割り当てできます。
