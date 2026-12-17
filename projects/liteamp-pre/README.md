@@ -8,20 +8,26 @@
   Comments like this one are not shown on the page.
 -->
 
-One or two sentences: what it does and what it sounds like.
+LiteAmp Pre shapes the signal before the NAM stage with an input gate, gain and gain-linked EQ.
 
 ## How to use it
 
-1. Install it on your Resona Box.
-2. Play, and turn the knobs.
+1. Set INPUT to drive the NAM stage and shape the guitar tone.
+2. Raise GATE to suppress quiet input noise. Enable BASS MODE for full-range operation.
+3. ACTIVE fades the output over 12 ms when switching on or off.
+4. Enable FADER to use this module after a NAM stage as a transparent output fader.
 
 ## Controls
 
 | Control | What it does |
 | --- | --- |
-| Knob 1 | |
-| Knob 2 | |
+| GATE | Input gate threshold. Zero disables the gate. |
+| INPUT | Input gain from −24 to +12 dB. Also controls the guitar EQ. |
+| BASS MODE | Bypasses the guitar EQ for full-range use. |
+| ACTIVE | Switches output on or off with a 12 ms fade. |
+| FADER | Bypasses gate and EQ for post-NAM gain-only fading. |
 
 ## Changes
 
+- 1.1.0: Added 12 ms linear ACTIVE fades and a transparent post-NAM FADER mode.
 - 1.0.0: First version.

@@ -1,0 +1,109 @@
+#include "../src/main.cpp"
+
+int main()
+{
+    State st = {};
+    init(&st, nullptr);
+    float input[480], output[480];
+    for (int i = 0; i < 480; ++i) input[i] = (i & 1) ? 0.2f : -0.2f;
+    const float *inputs[] = {input};
+    float *outputs[] = {output};
+    process(&st, inputs, outputs, 480);
+    for (int i = 0; i < 480; ++i) {
+        const float expected = input[i] * st.trim_gain;
+        if (resona_fabsf(output[i] - expected) > 1e-6f) return 4;
+    }
+    // Exercise the second inbox bank through the public setter.
+    set_param(&st, P_PEAK2_DB, 3);
+    process(&st, inputs, outputs, 480);
+    if (get_param(&st, P_PEAK2_DB) != 3) return 5;
+    apply_param(st, P_EQ_ENABLE, 1);
+    apply_param(st, P_LOW_DB, 6);
+    update_eq(st);
+    // A low shelf should approach +6 dB at DC.
+    const Biquad &f = st.eq_target[0];
+    const float dc = (f.b0 + f.b1 + f.b2) / (1 + f.a1 + f.a2);
+    if (dc < 1.95f || dc > 2.05f) return 1;
+    apply_param(st, P_EQ_ENABLE, 0);
+    apply_param(st, P_MUTE, 1);
+    reset(&st);
+    apply_param(st, P_MATCH_COMMAND, 1);
+    for (int i = 0; i < 480; ++i) input[i] = 0.2f;
+    for (int i = 0; i < 31; ++i) process(&st, inputs, outputs, 480);
+    for (int i = 0; i < 480; ++i) if (output[i] != 0) return 7;
+    if (st.match_samples[0] < 14400) return 8;
+    apply_param(st, P_MATCH_COMMAND, 5);
+    apply_param(st, P_MATCH_CHANNEL, 1);
+    apply_param(st, P_MATCH_COMMAND, 2);
+    for (int i = 0; i < 480; ++i) input[i] = 0.1f;
+    for (int i = 0; i < 31; ++i) process(&st, inputs, outputs, 480);
+    apply_param(st, P_MATCH_COMMAND, 3);
+    if (st.match_db[0] < -6.1f || st.match_db[0] > -5.9f || st.match_db[1] != 0) return 2;
+    apply_param(st, P_MATCH_COMMAND, 4);
+    if (st.match_db[0] != 0 || st.match_db[1] != 0) return 3;
+    apply_param(st, P_MATCH_COMMAND, 1);
+    apply_param(st, P_MATCH_COMMAND, 3);
+    if (st.match_db[0] != 0 || st.match_db[1] != 0) return 6;
+    // Independent A/B delay histories. Switching to a dry B leaves A's echo.
+    static int16_t memory[2][kDelayCap * 3] = {};
+    State trail = {};
+    init(&trail, nullptr);
+    for (int ch = 0; ch < 2; ++ch) {
+        trail.lanes[ch].input = memory[ch];
+        trail.lanes[ch].left = trail.lanes[ch].input + kDelayCap;
+        trail.lanes[ch].right = trail.lanes[ch].left + kDelayCap;
+    }
+    reset(&trail);
+    apply_param(trail, P_DELAY, 100);
+    reset(&trail);
+    for (int i = 0; i < 480; ++i) input[i] = 0;
+    input[0] = 1;
+    process(&trail, inputs, outputs, 480);
+    set_param(&trail, P_DELAY, 0);
+    set_param(&trail, P_MATCH_CHANNEL, 1);
+    set_param(&trail, P_OUTPUT, -96);
+    static float recorded[100][480];
+    float peak = 0;
+    for (int block = 0; block < 100; ++block) {
+        for (int i = 0; i < 480; ++i) input[i] = 0;
+        if (block == 0) input[0] = 0.5f;
+        if (block > 20 && block <= 80) for (int i = 0; i < 480; ++i) input[i] = 0.5f;
+        process(&trail, inputs, outputs, 480);
+        for (int i = 0; i < 480; ++i) recorded[block][i] = output[i];
+        if (block > 10) for (int i = 0; i < 480; ++i)
+            if (resona_fabsf(output[i]) > peak) peak = resona_fabsf(output[i]);
+    }
+    if (peak < 0.001f) return 9;
+    // Compare with a silent B to ensure its dry impulse never enters A's history.
+    static int16_t reference_memory[2][kDelayCap * 3] = {};
+    State reference = {};
+    init(&reference, nullptr);
+    for (int ch = 0; ch < 2; ++ch) {
+        reference.lanes[ch].input = reference_memory[ch];
+        reference.lanes[ch].left = reference.lanes[ch].input + kDelayCap;
+        reference.lanes[ch].right = reference.lanes[ch].left + kDelayCap;
+    }
+    apply_param(reference, P_DELAY, 100);
+    reset(&reference);
+    for (int i = 0; i < 480; ++i) input[i] = 0;
+    input[0] = 1;
+    process(&reference, inputs, outputs, 480);
+    set_param(&reference, P_DELAY, 0);
+    set_param(&reference, P_MATCH_CHANNEL, 1);
+    set_param(&reference, P_OUTPUT, -96);
+    float reference_output[480];
+    float *reference_outputs[] = {reference_output};
+    for (int block = 0; block < 100; ++block) {
+        for (int i = 0; i < 480; ++i) input[i] = 0;
+        process(&reference, inputs, reference_outputs, 480);
+        if (block > 0 && block <= 80)
+            for (int i = 0; i < 480; ++i)
+                if (resona_fabsf(reference_output[i] - recorded[block][i]) > 1e-6f) return 11;
+        if (block == 80) apply_param(reference, P_MUTE, 1);
+        if (block > 90)
+            for (int i = 0; i < 480; ++i)
+                if (resona_fabsf(reference_output[i]) > 1e-8f) return 10;
+    }
+    return 0;
+}
+

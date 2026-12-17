@@ -34,6 +34,13 @@ Preview the whole UI with `resona-lab app preview`, and build often (the compile
 catches most mistakes). Validate device-dependent behavior on a box. If the box comes up in safe mode, your app crashed
 while starting: read `app info`, fix, install again (installing always works in safe mode).
 
+## 実機導入までを実装工程に含める
+
+LiteAmp の実装変更は、PC テストとビルドに加え、接続されたユーザーの RESONA BOX への導入と動作確認まで行う。
+ユーザーはこの作業フォルダについて、今後の実装にも実機導入と検証を含めるよう指示している。
+`scripts/deploy-liteamp.ps1` で同一ユニットを確認し、プリセットを退避してから必要な RPK と Box App を導入する。
+App の起動、エフェクト構成、DSP 負荷と対象外プリセットを照合し、実際の演奏や操作が必要な項目は実機で確認した範囲を記録する。
+
 ## Hard rules (short version)
 
 - `init`, `event` and `frame` run on the app's main thread and must return quickly; never
@@ -62,4 +69,4 @@ Write it for players, not developers; developer notes go in `DEVELOPING.md`.
 
 - Edit cached/bundled SDK files or `docs/resona/`. Use an explicit `resona-lab sdk sync .` to update this project; other projects keep their pins.
 - Commit `build/`.
-- Install on a box or clear its data unless the user asks.
+- Clear device data only with explicit authorization.

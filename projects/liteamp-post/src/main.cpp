@@ -1,4 +1,4 @@
-﻿// LiteAmp Post (org.nslab.liteamp-post)
+// LiteAmp Post (org.nslab.liteamp-post)
 // Exact port of LiteAmp's post-Cab stage (State placed in PSRAM to keep fast SRAM free for dual NAM):
 //   1. Per-Cab compensation & Safety Trim (CAB OFF: -5 dB, Rock/Straight: -10 dB, Vintage: -12 dB)
 //   2. Bidirectional COLOR shaper (-100..+100%, 0 = hard OFF)
@@ -17,6 +17,10 @@ enum Param : uint32_t {
     P_OUTPUT,        // -96..+24 dB
     P_CAB_MODE,      // 0 = CAB OFF (-5 dB), 1 = Rock/Straight (-10 dB), 2 = Vintage (-12 dB)
     P_MUTE,          // 0 = unmuted, 1 = muted
+    P_EQ_ENABLE, P_LOW_HZ, P_LOW_DB, P_HIGH_HZ, P_HIGH_DB,
+    P_PEAK1_HZ, P_PEAK1_DB, P_PEAK1_Q,
+    P_PEAK2_HZ, P_PEAK2_DB, P_PEAK2_Q,
+    P_MATCH_CHANNEL, P_MATCH_COMMAND,
     P_COUNT
 };
 
@@ -26,6 +30,19 @@ const resona_param kParams[P_COUNT] = {
     {"OUTPUT",    -96.0f,  24.0f, 0.0f, "dB"},
     {"CAB MODE",    0.0f,   2.0f, 1.0f, ""},
     {"MUTE",        0.0f,   1.0f, 0.0f, ""},
+    {"EQ ENABLE", 0, 1, 0, ""},
+    {"LOW HZ", 20, 500, 120, "Hz"},
+    {"LOW DB", -12, 12, 0, "dB"},
+    {"HIGH HZ", 1000, 16000, 4000, "Hz"},
+    {"HIGH DB", -12, 12, 0, "dB"},
+    {"PEAK1 HZ", 40, 12000, 350, "Hz"},
+    {"PEAK1 DB", -12, 12, 0, "dB"},
+    {"PEAK1 Q", 0.3f, 8, 1, ""},
+    {"PEAK2 HZ", 40, 12000, 1800, "Hz"},
+    {"PEAK2 DB", -12, 12, 0, "dB"},
+    {"PEAK2 Q", 0.3f, 8, 1, ""},
+    {"MATCH CH", 0, 1, 0, ""},
+    {"MATCH CMD", 0, 5, 0, ""},
 };
 
 struct Biquad {
@@ -73,11 +90,11 @@ static inline void set_biquad(Biquad &f, float b0, float b1, float b2, float a0,
     f.a2 = a2 * inv;
 }
 
-static constexpr uint32_t kDelayCap = 16384u;  // 24 kHz ハーフレートで保持  // 24 kHz ハーフレートで 682 ms
+static constexpr uint32_t kDelayCap = 8192u;  // 12 kHz at 48 kHz host rate, 682 ms
 static constexpr uint32_t kDelayMask = kDelayCap - 1u;
 static constexpr uint32_t kDelayBufBytes = kDelayCap * 3u * sizeof(int16_t);
 
-// 遅延メモリは int16 格納（±4.0 まで表現）。1インスタンスのPSRAM上限(約256KB)に収めるため
+// Each lane uses three int16 histories, with headroom up to ±4.
 static inline int16_t dly_enc(float x)
 {
     float v = x * 8192.0f;
@@ -88,53 +105,33 @@ static inline int16_t dly_enc(float x)
 static inline float dly_dec(int16_t v) { return (float)v * (1.0f / 8192.0f); }
 
 static const resona_buffer_request kBufferReqs[1] = {
-    {1u, RESONA_MEMORY_PSRAM, kDelayBufBytes, 128u}
+    {1u, RESONA_MEMORY_PSRAM, 2 * kDelayBufBytes, 128u}
 };
 
 static const resona_memory_profile kMemProfile = {
     RESONA_MEMORY_VERSION, sizeof(resona_memory_profile), 1u, kBufferReqs
 };
 
+struct DelayLane {
+    int16_t *input, *left, *right;
+    uint32_t wi, phase, remaining;
+    float dry_prev, wet_hold, wet_lp, tone_n, tone_l, tone_r, smooth, target, tail_gain;
+};
 struct State {
-    // Pointers into PSRAM buffer (3 x 128 KiB = 384 KiB)
-    int16_t *delay_in;
-    int16_t *delay_l;
-    int16_t *delay_r;
-
-    resona_parameter_inbox inbox;
-    float sample_rate;
-
-    // Targets
-    float color_param;
-    float delay_param;
-    float output_db_param;
-    float cab_mode_param;
-    float mute_param;
-
-    float color_target;
-    float delay_target;
-    float output_gain_target;
-    float trim_gain;
-    float mute_gain_target;
-
-    // Smoothed state
-    float color_smooth;
-    float color_update;
-    float delay_smooth;
-    float output_gain;
-    float mute_gain;
-    // 24 kHz ハーフレート遅延ライン用
-    uint32_t dly_phase;
-    float dly_dry_prev;
-    float dly_wet_hold;
-    float dly_wet_lp;
-
-    // Delay state
-    uint32_t delay_wi;
-    float delay_tone_n;
-    float delay_tone_l;
-    float delay_tone_r;
-
+    DelayLane lanes[2];
+    int active_lane;
+    resona_parameter_inbox inbox[2];
+    float params[P_COUNT];
+    Biquad eq[4], eq_target[4];
+    float eq_mix;
+    bool eq_dirty;
+    int match_record;
+    float match_energy[2];
+    uint32_t match_samples[2];
+    float match_db[2], match_gain, sample_rate;
+    float color_param, delay_param, output_db_param, cab_mode_param, mute_param;
+    float color_target, delay_target, output_gain_target, trim_gain, mute_gain_target;
+    float color_smooth, color_update, output_gain, mute_gain;
     // COLOR filters
     Biquad hpf1;
     Biquad hpf2;
@@ -204,8 +201,74 @@ static void update_color_coeffs(State &st, float signed_color)
     st.color_update = signed_color;
 }
 
+static void set_shelf(Biquad &f, float freq, float db, float sr, bool high)
+{
+    const float a = resona_db_to_lin(db * 0.5f);
+    const float w = 2.0f * RESONA_PI * freq / sr;
+    const float c = resona_cosf(w);
+    const float t = resona_sinf(w) * resona_sqrtf(2.0f * a);
+    if (high) {
+        set_biquad(f, a*((a+1)+(a-1)*c+t), -2*a*((a-1)+(a+1)*c),
+                   a*((a+1)+(a-1)*c-t), (a+1)-(a-1)*c+t,
+                   2*((a-1)-(a+1)*c), (a+1)-(a-1)*c-t);
+    } else {
+        set_biquad(f, a*((a+1)-(a-1)*c+t), 2*a*((a-1)-(a+1)*c),
+                   a*((a+1)-(a-1)*c-t), (a+1)+(a-1)*c+t,
+                   -2*((a-1)+(a+1)*c), (a+1)+(a-1)*c-t);
+    }
+}
+
+static void update_eq(State &st)
+{
+    const float sr = st.sample_rate;
+    const float limit = sr * 0.45f;
+    auto freq = [&](uint32_t i) { return st.params[i] < limit ? st.params[i] : limit; };
+    set_shelf(st.eq_target[0], freq(P_LOW_HZ), st.params[P_LOW_DB], sr, false);
+    set_shelf(st.eq_target[1], freq(P_HIGH_HZ), st.params[P_HIGH_DB], sr, true);
+    set_bell(st.eq_target[2], freq(P_PEAK1_HZ), st.params[P_PEAK1_DB], st.params[P_PEAK1_Q], sr);
+    set_bell(st.eq_target[3], freq(P_PEAK2_HZ), st.params[P_PEAK2_DB], st.params[P_PEAK2_Q], sr);
+    st.eq_dirty = false;
+}
+
 static void apply_param(State &st, uint32_t idx, float val)
 {
+    if (idx >= P_COUNT) return;
+    val = clampf(val, kParams[idx].min, kParams[idx].max);
+    st.params[idx] = val;
+    if (idx == P_MATCH_CHANNEL) {
+        int ch = val >= 0.5f ? 1 : 0;
+        if (ch != st.active_lane) {
+            st.lanes[st.active_lane].tail_gain = st.trim_gain * st.output_gain * st.match_gain;
+            st.active_lane = ch;
+        }
+    }
+    if (idx >= P_EQ_ENABLE && idx <= P_PEAK2_Q) st.eq_dirty = true;
+    if (idx == P_MATCH_COMMAND) {
+        const int cmd = (int)(val + 0.5f);
+        if (cmd == 0 || cmd == 5) st.match_record = -1;
+        if (cmd == 1 || cmd == 2) {
+            st.match_record = cmd - 1;
+            st.match_energy[cmd-1] = 0;
+            st.match_samples[cmd-1] = 0;
+        }
+        if (cmd == 3) {
+            st.match_record = -1;
+            const uint32_t minimum = (uint32_t)(st.sample_rate * 0.3f);
+            if (st.match_samples[0] >= minimum && st.match_samples[1] >= minimum) {
+                const float ratio = (float)((st.match_energy[0] / st.match_samples[0]) /
+                                            (st.match_energy[1] / st.match_samples[1]));
+                const float diff = 3.01029996f * resona_log2f(ratio);
+                st.match_db[0] = diff > 0 ? -clampf(diff, 0, 18) : 0;
+                st.match_db[1] = diff < 0 ? -clampf(-diff, 0, 18) : 0;
+            }
+        }
+        if (cmd == 4) {
+            st.match_record = -1;
+            st.match_db[0] = st.match_db[1] = 0;
+            st.match_samples[0] = st.match_samples[1] = 0;
+            st.match_energy[0] = st.match_energy[1] = 0;
+        }
+    }
     switch (idx) {
     case P_COLOR:
         st.color_param = clampf(val, -100.0f, 100.0f);
@@ -214,6 +277,7 @@ static void apply_param(State &st, uint32_t idx, float val)
     case P_DELAY:
         st.delay_param = clampf(val, 0.0f, 100.0f);
         st.delay_target = st.delay_param * 0.01f;
+        st.lanes[st.active_lane].target = st.delay_target;
         break;
     case P_OUTPUT:
         st.output_db_param = clampf(val, -96.0f, 24.0f);
@@ -241,25 +305,29 @@ static void apply_param(State &st, uint32_t idx, float val)
 void reset(void *s)
 {
     State &st = *static_cast<State *>(s);
-    if (st.delay_in && st.delay_l && st.delay_r) {
-        for (uint32_t i = 0u; i < kDelayCap; ++i) {
-            st.delay_in[i] = 0;
-            st.delay_l[i] = 0;
-            st.delay_r[i] = 0;
-        }
+    for (int ch = 0; ch < 2; ++ch) {
+        DelayLane &d = st.lanes[ch];
+        if (d.input) for (uint32_t i = 0; i < kDelayCap; ++i)
+            d.input[i] = d.left[i] = d.right[i] = 0;
+        d.wi = d.phase = d.remaining = 0;
+        d.dry_prev = d.wet_hold = d.wet_lp = 0;
+        d.tone_n = d.tone_l = d.tone_r = d.smooth = d.target = d.tail_gain = 0;
     }
-    st.delay_wi = 0u;
-    st.dly_phase = 0u;
-    st.dly_dry_prev = 0.0f;
-    st.dly_wet_hold = 0.0f;
-    st.dly_wet_lp = 0.0f;
-    st.delay_tone_n = 0.0f;
-    st.delay_tone_l = 0.0f;
-    st.delay_tone_r = 0.0f;
-
+    st.active_lane = st.params[P_MATCH_CHANNEL] >= 0.5f ? 1 : 0;
+    st.lanes[st.active_lane].smooth = st.lanes[st.active_lane].target = st.delay_target;
+    st.match_record = -1;
+    st.match_energy[0] = st.match_energy[1] = 0;
+    st.match_samples[0] = st.match_samples[1] = 0;
+    st.match_db[0] = st.match_db[1] = 0;
+    st.match_gain = 1;
+    st.eq_mix = st.params[P_EQ_ENABLE] >= 0.5f ? 1.0f : 0.0f;
+    update_eq(st);
+    for (int j = 0; j < 4; ++j) {
+        st.eq[j] = st.eq_target[j];
+        st.eq[j].clear();
+    }
     st.color_smooth = st.color_target;
     st.color_update = -200.0f;
-    st.delay_smooth = st.delay_target;
     st.output_gain = st.output_gain_target;
     st.mute_gain = st.mute_gain_target;
 
@@ -273,18 +341,19 @@ void reset(void *s)
 void init(void *s, const resona_host *host)
 {
     State &st = *static_cast<State *>(s);
-    st.inbox = {};
+    st.inbox[0] = {};
+    st.inbox[1] = {};
     st.sample_rate = (host && host->sample_rate > 0u) ? (float)host->sample_rate : 48000.0f;
-    st.delay_in = nullptr;
-    st.delay_l = nullptr;
-    st.delay_r = nullptr;
+    for (int ch = 0; ch < 2; ++ch)
+        st.lanes[ch].input = st.lanes[ch].left = st.lanes[ch].right = nullptr;
     if (host && host->struct_size >= (uint32_t)offsetof(resona_host, tools) && host->memory) {
         const resona_buffer *b = resona_buffer_find(host->memory, 1u);
-        if (b && b->data && b->bytes >= kDelayBufBytes) {
-            int16_t *base = static_cast<int16_t *>(b->data);
-            st.delay_in = base;
-            st.delay_l = base + kDelayCap;
-            st.delay_r = base + kDelayCap * 2u;
+        if (b && b->data && b->bytes >= 2 * kDelayBufBytes) {
+            for (int ch = 0; ch < 2; ++ch) {
+                st.lanes[ch].input = static_cast<int16_t *>(b->data) + ch * kDelayCap * 3;
+                st.lanes[ch].left = st.lanes[ch].input + kDelayCap;
+                st.lanes[ch].right = st.lanes[ch].left + kDelayCap;
+            }
         }
     }
     for (uint32_t i = 0u; i < P_COUNT; ++i) {
@@ -297,13 +366,14 @@ void set_param(void *s, uint32_t index, float value)
 {
     State &st = *static_cast<State *>(s);
     if (index < P_COUNT) {
-        resona_parameter_publish(&st.inbox, index, value);
+        resona_parameter_publish(&st.inbox[index / 12u], index % 12u, value);
     }
 }
 
 float get_param(const void *s, uint32_t index)
 {
     const State &st = *static_cast<const State *>(s);
+    if (index >= P_EQ_ENABLE && index < P_COUNT) return st.params[index];
     switch (index) {
     case P_COLOR:    return st.color_param;
     case P_DELAY:    return st.delay_param;
@@ -314,19 +384,39 @@ float get_param(const void *s, uint32_t index)
     }
 }
 
+// Energy is taken before mute and match attenuation.
+static void finish_match(State &st, uint32_t frames, float energy)
+{
+    const int channel = st.params[P_MATCH_CHANNEL] >= 0.5f ? 1 : 0;
+    if (st.match_record == channel) {
+        // -60 dBFS RMS gate, evaluated per block.
+        const uint32_t limit = (uint32_t)(st.sample_rate * 30.0f);
+        if (frames && st.match_samples[st.match_record] < limit &&
+            energy >= (float)frames * 1.0e-6f) {
+            st.match_energy[st.match_record] += energy;
+            st.match_samples[st.match_record] += frames;
+        }
+    }
+
+}
+
 void process(void *s, const float *const *inputs, float *const *outputs, uint32_t frames)
 {
     State &st = *static_cast<State *>(s);
     const float *in = inputs[0];
     float *out = outputs[0];
 
-    float vals[12];
-    const uint32_t pending = resona_parameter_consume(&st.inbox, vals);
-    for (uint32_t i = 0u; i < P_COUNT; ++i) {
-        if (pending & (1u << i)) {
-            apply_param(st, i, vals[i]);
-        }
-    }
+    float vals[2][12];
+    uint32_t pending[2];
+    for (uint32_t bank = 0; bank < 2; ++bank)
+        pending[bank] = resona_parameter_consume(&st.inbox[bank], vals[bank]);
+    // Route channel changes before applying the incoming tone's parameters.
+    if (pending[1] & (1u << (P_MATCH_CHANNEL % 12)))
+        apply_param(st, P_MATCH_CHANNEL, vals[1][P_MATCH_CHANNEL % 12]);
+    for (uint32_t bank = 0; bank < 2; ++bank)
+        for (uint32_t i = 0; i < 12 && bank * 12 + i < P_COUNT; ++i)
+            if ((pending[bank] & (1u << i)) && bank * 12 + i != P_MATCH_CHANNEL)
+                apply_param(st, bank * 12 + i, vals[bank][i]);
 
     // 1. Copy / clamp input & smooth COLOR once per sample
     for (uint32_t i = 0u; i < frames; ++i) {
@@ -358,89 +448,100 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
         st.color_update = -200.0f;
     }
 
-    // 3. 1-knob Analog-style Delay + Safety Trim + Output Gain + Mute
-    const float sr = st.sample_rate;
-    const float dly_target = st.delay_target;
-
-    // Precompute block-rate delay curve coeffs for low CPU load
-    const float a_blk = clampf(st.delay_smooth + 0.0025f * (float)frames * (dly_target - st.delay_smooth), 0.0f, 1.0f);
-    const float time_sec = 0.250f + 0.400f * resona_powf(a_blk, 1.25f);
-    uint32_t norm_dly = (uint32_t)(time_sec * sr * 0.5f);
-    uint32_t ping_dly = (uint32_t)(time_sec * 0.70f * sr * 0.5f);
-    if (norm_dly < 1u) norm_dly = 1u;
-    if (norm_dly > kDelayCap - 2u) norm_dly = kDelayCap - 2u;
-    if (ping_dly < 1u) ping_dly = 1u;
-    if (ping_dly > kDelayCap - 2u) ping_dly = kDelayCap - 2u;
-    const float tone_coeff = 1.0f - resona_expf(-2.0f * RESONA_PI * (4200.0f - 2400.0f * a_blk) / (sr * 0.5f));
-
-    // Delay=0 の高速パス: ディレイ演算を行わず、バッファには無音を書き込むだけ
-    if (dly_target <= 0.0001f && st.delay_smooth <= 0.0001f && st.delay_in && st.delay_l && st.delay_r) {
-        uint32_t wi = st.delay_wi;
-        for (uint32_t i = 0u; i < frames; ++i) {
-            st.output_gain += 0.0025f * (st.output_gain_target - st.output_gain);
-            st.mute_gain += 0.01f * (st.mute_gain_target - st.mute_gain);
-            st.delay_in[wi] = 0;
-            st.delay_l[wi] = 0;
-            st.delay_r[wi] = 0;
-            wi = (wi + 1u) & kDelayMask;
-            out[i] = clampf(out[i] * st.trim_gain * st.output_gain * st.mute_gain, -8.0f, 8.0f);
+    if (st.eq_dirty) update_eq(st);
+    const float eq_on = st.params[P_EQ_ENABLE] >= 0.5f ? 1.0f : 0.0f;
+    if (eq_on > 0 || st.eq_mix > 0.0001f) {
+        const float blend = 1.0f - resona_expf(-(float)frames / (0.025f * st.sample_rate));
+        for (int j = 0; j < 4; ++j) {
+            Biquad &f = st.eq[j];
+            const Biquad &t = st.eq_target[j];
+            f.b0 += blend * (t.b0-f.b0); f.b1 += blend * (t.b1-f.b1);
+            f.b2 += blend * (t.b2-f.b2); f.a1 += blend * (t.a1-f.a1);
+            f.a2 += blend * (t.a2-f.a2);
         }
-        st.delay_wi = wi;
-        st.delay_tone_l = st.delay_tone_r = st.delay_tone_n = 0.0f;
-        return;
+        const float mix_step = 1.0f - resona_expf(-1.0f / (0.008f * st.sample_rate));
+        for (uint32_t i = 0; i < frames; ++i) {
+            st.eq_mix += mix_step * (eq_on - st.eq_mix);
+            float v = out[i];
+            for (int j = 0; j < 4; ++j) v = st.eq[j].process(v);
+            out[i] += st.eq_mix * (v - out[i]);
+        }
+    } else if (st.eq_mix != 0) {
+        st.eq_mix = 0;
+        for (int j = 0; j < 4; ++j) st.eq[j].clear();
     }
 
-    for (uint32_t i = 0u; i < frames; ++i) {
-        st.delay_smooth += 0.0025f * (dly_target - st.delay_smooth);
-        st.output_gain += 0.0025f * (st.output_gain_target - st.output_gain);
-        st.mute_gain += 0.01f * (st.mute_gain_target - st.mute_gain);
-
-        const float a = clampf(st.delay_smooth, 0.0f, 1.0f);
-        const float dry = out[i];
-        float wet = 0.0f;
-
-        if (st.delay_in && st.delay_l && st.delay_r) {
-            // 2サンプルに1回だけディレイラインを進める（入力は2点平均でエイリアス抑制）
-            if (st.dly_phase == 0u) {
-                st.dly_dry_prev = dry;
-                st.dly_phase = 1u;
+    const bool capture = st.match_record == st.active_lane;
+    const float match_target = db_to_lin(st.match_db[st.active_lane]);
+    const float match_step = 1.0f - resona_expf(-1.0f / (0.025f * st.sample_rate));
+    float capture_energy = 0;
+    uint32_t norm[2], ping[2];
+    float tone[2];
+    for (int ch = 0; ch < 2; ++ch) {
+        DelayLane &d = st.lanes[ch];
+        if (!d.input || (!d.remaining && d.target <= 0.0001f && d.smooth <= 0.0001f)) {
+            norm[ch] = ping[ch] = 1;
+            tone[ch] = 0;
+            continue;
+        }
+        float a = clampf(ch == st.active_lane ? d.smooth + 0.0025f * frames * (d.target - d.smooth) : d.smooth, 0, 1);
+        float sec = 0.250f + 0.400f * resona_powf(a, 1.25f);
+        norm[ch] = (uint32_t)clampf(sec * st.sample_rate * 0.25f, 1, kDelayCap - 2);
+        ping[ch] = (uint32_t)clampf(sec * 0.7f * st.sample_rate * 0.25f, 1, kDelayCap - 2);
+        tone[ch] = 1 - resona_expf(-2 * RESONA_PI * (4200 - 2400*a) / (st.sample_rate * 0.25f));
+    }
+    for (uint32_t i = 0; i < frames; ++i) {
+        float dry = out[i], wet = 0, tail = 0;
+        for (int ch = 0; ch < 2; ++ch) {
+            DelayLane &d = st.lanes[ch];
+            bool active = ch == st.active_lane;
+            if (!d.input || (!d.remaining && (!active || (d.target <= 0.0001f && d.smooth <= 0.0001f)))) continue;
+            if (active) d.smooth += 0.0025f * (d.target - d.smooth);
+            float a = clampf(d.smooth, 0, 1);
+            if (active && (d.target > 0.0001f || a > 0.0001f))
+                d.remaining = (uint32_t)(st.sample_rate * 12) + 4 * kDelayCap;
+            bool draining = !active || (d.target <= 0.0001f && a <= 0.0001f);
+            bool clearing = draining && d.remaining <= 4 * kDelayCap;
+            if (draining && d.remaining) --d.remaining;
+            float sample = active && d.target > 0.0001f ? dry : 0;
+            d.dry_prev += sample;
+            if (++d.phase < 4) {
+                // Accumulate four samples before advancing the delay.
             } else {
-                st.dly_phase = 0u;
-                const float dry_h = 0.5f * (st.dly_dry_prev + dry);
-                const uint32_t wi = st.delay_wi;
-                const uint32_t ri_n = (wi - norm_dly) & kDelayMask;
-                const uint32_t ri_p = (wi - ping_dly) & kDelayMask;
-
-                const float normal = dly_dec(st.delay_in[ri_n]);
-                const float ping_l = dly_dec(st.delay_l[ri_p]);
-                const float ping_r = dly_dec(st.delay_r[ri_p]);
-
-                const float fb = (a <= 0.0001f) ? 0.0f : (0.18f + 0.37f * a);
-                st.delay_tone_l = flush_denorm(st.delay_tone_l + tone_coeff * (ping_l - st.delay_tone_l));
-                st.delay_tone_r = flush_denorm(st.delay_tone_r + tone_coeff * (ping_r - st.delay_tone_r));
-                st.delay_tone_n = flush_denorm(st.delay_tone_n + tone_coeff * (normal - st.delay_tone_n));
-
-                st.delay_in[wi] = dly_enc(dry_h + st.delay_tone_n * fb);
-                st.delay_l[wi]  = dly_enc(dry_h + st.delay_tone_r * fb);
-                st.delay_r[wi]  = dly_enc(st.delay_tone_l * fb);
-                st.delay_wi = (wi + 1u) & kDelayMask;
-
-                const float wet_amt = (dly_target <= 0.0001f) ? 0.0f : (0.36f * a);
-                st.dly_wet_hold = wet_amt * (0.5f * normal + 0.25f * (ping_l + ping_r));
+                d.phase = 0;
+                float x = 0.25f * d.dry_prev;
+                d.dry_prev = 0;
+                uint32_t wi = d.wi, rn = (wi - norm[ch]) & kDelayMask, rp = (wi - ping[ch]) & kDelayMask;
+                float n = dly_dec(d.input[rn]), l = dly_dec(d.left[rp]), r = dly_dec(d.right[rp]);
+                float fb = a <= 0.0001f ? 0 : 0.18f + 0.37f*a;
+                d.tone_l = flush_denorm(d.tone_l + tone[ch]*(l-d.tone_l));
+                d.tone_r = flush_denorm(d.tone_r + tone[ch]*(r-d.tone_r));
+                d.tone_n = flush_denorm(d.tone_n + tone[ch]*(n-d.tone_n));
+                d.input[wi] = clearing ? 0 : dly_enc(x + d.tone_n*fb);
+                d.left[wi] = clearing ? 0 : dly_enc(x + d.tone_r*fb);
+                d.right[wi] = clearing ? 0 : dly_enc(d.tone_l*fb);
+                d.wi = (wi+1) & kDelayMask;
+                d.wet_hold = 0.36f*a*(0.5f*n + 0.25f*(l+r));
             }
-            // ゼロ次ホールドのイメージを抑える 1 極 LPF（約 7 kHz）
-            st.dly_wet_lp = flush_denorm(st.dly_wet_lp + 0.60f * (st.dly_wet_hold - st.dly_wet_lp));
-            wet = st.dly_wet_lp;
+            d.wet_lp = flush_denorm(d.wet_lp + 0.60f*(d.wet_hold-d.wet_lp));
+            if (active) wet = d.wet_lp; else tail = d.wet_lp * d.tail_gain;
         }
-
-        const float final_v = (dry + wet) * st.trim_gain * st.output_gain * st.mute_gain;
-        out[i] = clampf(final_v, -8.0f, 8.0f);
+        st.output_gain += 0.0025f*(st.output_gain_target-st.output_gain);
+        st.mute_gain += 0.01f*(st.mute_gain_target-st.mute_gain);
+        st.match_gain += match_step * (match_target - st.match_gain);
+        float gain = st.trim_gain * st.output_gain;
+        if (capture) {
+            float v = clampf((dry+wet)*gain, -8, 8);
+            capture_energy += v*v;
+        }
+        out[i] = clampf(((dry+wet)*gain*st.match_gain + tail)*st.mute_gain, -8, 8);
     }
+    finish_match(st, frames, capture_energy);
 }
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-post", "LiteAmp Post", "1.0.0",
+    "org.nslab.liteamp-post", "LiteAmp Post", "1.1.3",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,

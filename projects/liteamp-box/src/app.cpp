@@ -10,10 +10,9 @@
 //   Enc1 (SELECTOR)  turn: move focus (AMP -> CAB -> GATE -> INPUT -> OUTPUT -> COLOR -> DELAY)
 //                    click: reset focused knob to default (or cycle AMP/CAB forward)
 //                    double-click: save both channels & settings to persistent app storage
-//                    long-press: open Settings / Diagnostics drawer (LATENCY, 2CH Mode, Copy CH, About)
 //   Enc2 (CUSTOMIZE) turn: adjust focused parameter / model immediately
-//                    click: instant CH A <-> CH B switch (updates neon UI & physical RGB LED)
-//                    long-press: toggle clickless MUTE (tuning break)
+//                    click: fade between CH A and CH B
+//                    long-press: open Config (operated with Enc1)
 #include <stdint.h>
 #include <resona/platform.h>
 #include <resona/ui.h>
@@ -39,6 +38,10 @@ static constexpr uint32_t kNumCabs = 3u;
 static constexpr uint32_t kCabOff = 3u;
 static constexpr uint32_t kStoreMagic = 0x4C413130u;  // 'LA10'
 static constexpr uint32_t kTimerPoll = 1u;
+static constexpr uint32_t kTimerChannelSwitch = 2u;
+// Pre ramps over 12 ms. Allow one 256-frame block for parameter delivery before rerouting.
+static constexpr uint32_t kChannelSwitchHoldMs = 20u;
+static constexpr uint32_t kPreActiveParam = 3u;
 
 struct AmpModelInfo {
     const char *name;
@@ -74,19 +77,69 @@ enum FocusItem : uint8_t {
     FOC_COUNT
 };
 
-enum DualMode : uint8_t {
-    DUAL_PARALLEL = 0,  // Both NAMs active continuously, 0 ms crossfade
-    DUAL_STANDBY  = 1,  // Both NAMs resident in RAM, inactive NAM paused
-};
+enum class ChannelSwitch : uint8_t { Idle, NamOverlap, FadeOut };
 
 enum MenuRow : uint8_t {
-    MENU_DUAL_MODE = 0,
-    MENU_LATENCY,
+    MENU_LATENCY = 0,
+    MENU_AUDIO,
     MENU_COPY_CH,
+    MENU_EQ_ENABLE,
+    MENU_EQ_EDIT,
+    MENU_GAIN_MATCH,
     MENU_SAVE,
     MENU_BACK,
     MENU_COUNT
 };
+
+enum class ConfigPage : uint8_t { Menu, Eq, Match };
+enum class MatchPhase : uint8_t { Ready, WaitA, SampleA, WaitB, SampleB, Done, Failed };
+enum class MatchCommand : uint8_t { Cancel, StartA, StartB, Apply, Clear, Pause };
+
+static constexpr uint32_t kConfigMagic = 0x4C414331u;
+static constexpr uint32_t kPostEqEnable = 5u;
+static constexpr uint32_t kPostEqFirst = 6u;
+static constexpr uint32_t kPostMatchChannel = 16u;
+static constexpr uint32_t kPostMatchCommand = 17u;
+static constexpr uint32_t kMatchSettleMs = 500u;
+static constexpr uint32_t kMatchListenMs = 3200u;
+
+struct EqField {
+    int16_t min, max, def;
+    enum Unit : uint8_t { Hz, Db, Q } unit;
+};
+static constexpr EqField kEqFields[] = {
+    {20, 500, 120, EqField::Hz},
+    {-24, 24, 0, EqField::Db},
+    {1000, 16000, 4000, EqField::Hz},
+    {-24, 24, 0, EqField::Db},
+    {40, 12000, 350, EqField::Hz},
+    {-24, 24, 0, EqField::Db},
+    {3, 80, 10, EqField::Q},
+    {40, 12000, 1800, EqField::Hz},
+    {-24, 24, 0, EqField::Db},
+    {3, 80, 10, EqField::Q},
+};
+static constexpr uint8_t kEqFieldCount = sizeof(kEqFields) / sizeof(kEqFields[0]);
+
+struct EqBand {
+    const char *tab;
+    uint8_t first_field, fields;
+};
+static constexpr EqBand kEqBands[] = {
+    {"LOW", 0u, 2u}, {"MID 1", 4u, 3u}, {"MID 2", 7u, 3u}, {"HIGH", 2u, 2u},
+};
+static constexpr uint8_t kEqBandCount = sizeof(kEqBands) / sizeof(kEqBands[0]);
+
+struct EqSelection { uint8_t band, dial; };
+
+static EqSelection eq_selection(uint8_t cursor)
+{
+    for (uint8_t band = 0; band < kEqBandCount; ++band) {
+        if (cursor < kEqBands[band].fields) return {band, cursor};
+        cursor -= kEqBands[band].fields;
+    }
+    return {0u, 0u};
+}
 
 struct ChannelParams {
     uint8_t amp;          // 0..6
@@ -97,13 +150,21 @@ struct ChannelParams {
     uint8_t delay_pct;    // 0..100 %
 };
 
+struct ConfigSettings {
+    uint32_t magic;
+    int16_t eq[kEqFieldCount];
+    uint8_t eq_enabled;
+    uint8_t bypass;
+};
+
 struct PersistentStore {
     uint32_t magic;
     ChannelParams ch[2];
     uint8_t cab;          // 0..3 (3 = OFF)
     uint8_t active_ch;    // 0 or 1
-    uint8_t dual_mode;    // 0: PARALLEL, 1: STANDBY
+    uint8_t legacy_dual_mode; // Preserve the layout of earlier saved settings.
     uint8_t reserved;
+    ConfigSettings config;
 };
 
 struct AppState {
@@ -115,23 +176,40 @@ struct AppState {
     bool has_pre_pack;
     bool has_post_pack;
 
-    // Effect graph handles (Pre A + Pre B in parallel -> single hardware NAM -> shared Cab -> shared Post)
+    // The inactive NAM can stay resident without being connected to the playing graph.
     bool graph_begun;
     bool graph_ready;
+    bool shared_pre;      // The committed graph uses Pre A for both channels.
+    bool config_post;
     int last_graph_err;
     resona_effect_handle h_pre[2];
     resona_effect_handle h_nam;
+    resona_effect_handle h_standby_nam;
+    resona_effect_handle h_fader[2];
     resona_effect_handle h_cab;
     resona_effect_handle h_post;
     uint8_t loaded_amp;
+    uint8_t standby_amp;
+    uint8_t refused_standby_amp;
     uint8_t loaded_cab;
 
     // UI & performance state
     uint8_t focus;        // FocusItem
     bool in_menu;
     uint8_t menu_row;
+    ConfigPage config_page;
+    uint8_t eq_row;
+    MatchPhase match_phase;
+    uint8_t match_return_ch;
+    bool match_clear_selected;
+    uint32_t match_started;
+    uint32_t match_signal_ms;
     bool muted;
     int32_t block_frames; // 64, 128, 256
+    ChannelSwitch channel_switch;
+    uint8_t pending_ch;
+    uint32_t switch_due;
+    bool switch_timer_started;
 
     // Meters & status
     uint8_t in_level;     // 0..9
@@ -228,7 +306,7 @@ static void set_defaults(PersistentStore &st)
 
     st.cab = 1u;                // Straight
     st.active_ch = 0u;          // Start on CH A
-    st.dual_mode = DUAL_PARALLEL;
+    st.legacy_dual_mode = 0u;
     st.reserved = 0u;
 }
 
@@ -236,7 +314,7 @@ static void validate_store(PersistentStore &st)
 {
     if (st.magic != kStoreMagic) {
         set_defaults(st);
-        return;
+        st.config.magic = 0u;
     }
     for (int c = 0; c < 2; ++c) {
         if (st.ch[c].amp >= kNumAmps) st.ch[c].amp = 5u;
@@ -248,7 +326,16 @@ static void validate_store(PersistentStore &st)
     }
     if (st.cab > kCabOff) st.cab = 1u;
     st.active_ch &= 1u;
-    if (st.dual_mode > DUAL_STANDBY) st.dual_mode = DUAL_PARALLEL;
+    if (st.config.magic != kConfigMagic) {
+        st.config = {};
+        st.config.magic = kConfigMagic;
+        for (uint8_t i = 0; i < kEqFieldCount; ++i) st.config.eq[i] = kEqFields[i].def;
+    }
+    for (uint8_t i = 0; i < kEqFieldCount; ++i) {
+        st.config.eq[i] = (int16_t)clampi(st.config.eq[i], kEqFields[i].min, kEqFields[i].max);
+    }
+    st.config.eq_enabled = !!st.config.eq_enabled;
+    st.config.bypass = !!st.config.bypass;
 }
 
 static void save_store(AppState *s)
@@ -324,27 +411,70 @@ static void scan_assets(AppState *s)
     }
 }
 
+static void push_pre_active(AppState *s, uint8_t ch)
+{
+    const bool active = s->store.active_ch == ch && s->channel_switch != ChannelSwitch::FadeOut;
+    const bool has_fader = s->h_fader[0] && s->h_fader[1];
+    if (s->h_pre[ch]) g_fx.param(s->h_pre[ch], kPreActiveParam, (has_fader || active) ? 1.0f : 0.0f);
+    if (has_fader) g_fx.param(s->h_fader[ch], kPreActiveParam, active ? 1.0f : 0.0f);
+}
+
+static void set_pre_channel(resona_effect_handle pre, const ChannelParams &cp)
+{
+    if (!pre) return;
+    g_fx.param(pre, 0u, (float)cp.gate_tenths * 0.1f);
+    g_fx.param(pre, 1u, (float)cp.input_half * 0.5f);
+    g_fx.param(pre, 2u, (cp.amp == 1u) ? 1.0f : 0.0f);  // GreatBasspre = full-range
+}
+
 static void push_pre_params(AppState *s, uint8_t ch)
 {
-    if (!s->h_pre[ch]) return;
-    const ChannelParams &cp = s->store.ch[ch];
-    const bool is_active = (s->store.active_ch == ch);
-    g_fx.param(s->h_pre[ch], 0u, (float)cp.gate_tenths * 0.1f);
-    g_fx.param(s->h_pre[ch], 1u, (float)cp.input_half * 0.5f);
-    g_fx.param(s->h_pre[ch], 2u, (cp.amp == 1u) ? 1.0f : 0.0f);  // GreatBasspre = full-range
-    g_fx.param(s->h_pre[ch], 3u, is_active ? 1.0f : 0.0f);
+    set_pre_channel(s->h_pre[s->shared_pre ? 0u : ch], s->store.ch[ch]);
+}
+
+static void push_post_channel_params(AppState *s)
+{
+    if (!s->h_post) return;
+    const ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
+    if (s->config_post) g_fx.param(s->h_post, kPostMatchChannel, (float)s->store.active_ch);
+    g_fx.param(s->h_post, 0u, (float)cp.color_pct);
+    g_fx.param(s->h_post, 1u, (float)cp.delay_pct);
+    g_fx.param(s->h_post, 2u, output_norm_to_db(cp.out_norm));
+}
+
+static bool config_bypass(const AppState *s)
+{
+    return s->in_menu && s->store.config.bypass && !s->muted;
+}
+
+static void push_post_mute(AppState *s)
+{
+    if (s->h_post) g_fx.param(s->h_post, 4u, (s->muted || s->in_menu) ? 1.0f : 0.0f);
+}
+
+static int push_eq_field(AppState *s, uint8_t row, int value)
+{
+    const EqField::Unit unit = kEqFields[row].unit;
+    const float scale = unit == EqField::Hz ? 1.0f : (unit == EqField::Db ? 0.5f : 0.1f);
+    return g_fx.param(s->h_post, kPostEqFirst + row, (float)value * scale);
+}
+
+static void toggle_eq(AppState *s)
+{
+    const bool enable = !s->store.config.eq_enabled;
+    if (s->config_post && g_fx.param(s->h_post, kPostEqEnable, enable ? 1.0f : 0.0f) == RESONA_OK) {
+        s->store.config.eq_enabled = enable;
+        s->dirty = true;
+    }
 }
 
 static void push_post_params(AppState *s)
 {
     if (!s->h_post) return;
-    const ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
+    push_post_channel_params(s);
     const float cab_mode = (s->store.cab >= kCabOff) ? 0.0f : (s->store.cab == 2u ? 2.0f : 1.0f);
-    g_fx.param(s->h_post, 0u, (float)cp.color_pct);
-    g_fx.param(s->h_post, 1u, (float)cp.delay_pct);
-    g_fx.param(s->h_post, 2u, output_norm_to_db(cp.out_norm));
     g_fx.param(s->h_post, 3u, cab_mode);
-    g_fx.param(s->h_post, 4u, s->muted ? 1.0f : 0.0f);
+    push_post_mute(s);
 }
 
 static void init_flat_nam(resona_effect_handle h)
@@ -366,51 +496,131 @@ static void init_flat_cab(resona_effect_handle h)
     g_fx.param(h, 2u, 0.5f);
 }
 
-// Commit routes: Pre A & Pre B run in parallel (clickless 4ms crossfade via P_ACTIVE)
-// feeding the single hardware NAM -> shared Cab (or bypass) -> shared Post
-static int commit_routes(AppState *s)
+static void prepare_standby_nam(AppState *s)
 {
-    if (!s->graph_begun || !s->h_pre[0] || !s->h_pre[1] || !s->h_nam || !s->h_post) {
+    const uint8_t want = s->store.ch[s->store.active_ch ^ 1u].amp;
+    if (!s->h_nam || s->loaded_amp == want || (s->h_standby_nam && s->standby_amp == want) ||
+        s->refused_standby_amp == want) return;
+    if (s->h_standby_nam && g_fx.destroy(s->h_standby_nam) != RESONA_OK) return;
+
+    g_fx.clear_error();
+    s->h_standby_nam = g_fx.factory(RESONA_ENGINE_NAM, s->nam_entry_ids[want], 0u);
+    if (!s->h_standby_nam) {
+        s->refused_standby_amp = want;
+        if (P->log) {
+            char message[64];
+            snprintf(message, sizeof(message), "LiteAmp: second NAM unavailable (%d)", g_fx.error());
+            P->log(message);
+        }
+        return;
+    }
+    s->standby_amp = want;
+    s->refused_standby_amp = 0xFFu;
+    init_flat_nam(s->h_standby_nam);
+    if (g_fx.enable(s->h_standby_nam, false) != RESONA_OK) {
+        g_fx.destroy(s->h_standby_nam);
+        s->h_standby_nam = 0u;
+        s->refused_standby_amp = want;
+        return;
+    }
+
+    if (s->h_fader[0] && s->h_fader[1]) return;
+    for (uint8_t ch = 0u; ch < 2u; ++ch) {
+        g_fx.clear_error();
+        s->h_fader[ch] = g_fx.pack("org.nslab.liteamp-pre", "1.1.0");
+        if (!s->h_fader[ch] || g_fx.param(s->h_fader[ch], 4u, 1.0f) != RESONA_OK) break;
+        if (g_fx.param(s->h_fader[ch], kPreActiveParam, 0.0f) != RESONA_OK) break;
+        if (ch == 1u) return;
+    }
+    for (auto &fader : s->h_fader) {
+        if (fader) g_fx.destroy(fader);
+        fader = 0u;
+    }
+}
+
+static bool can_overlap_nam(const AppState *s)
+{
+    if (!s->h_fader[0] || !s->h_fader[1] || s->block_frames <= 0) return false;
+    resona_effects_status graph{};
+    resona_effect_info nam{}, pre{};
+    if (g_fx.status(&graph) != RESONA_OK || g_fx.info(s->h_nam, &nam) != RESONA_OK ||
+        g_fx.info(s->h_pre[s->store.active_ch], &pre) != RESONA_OK || !graph.last_ticks || !nam.last_ticks) return false;
+    const uint32_t period = static_cast<uint32_t>(s->block_frames) * 4000000u / 48000u;
+    // Estimate the extra path from the live one, holding back 10% of a block for variation.
+    return static_cast<uint64_t>(graph.last_ticks) + nam.last_ticks + pre.last_ticks < period * 7u / 10u;
+}
+
+static void exchange_nam_handles(AppState *s)
+{
+    const resona_effect_handle previous = s->h_nam;
+    const uint8_t previous_amp = s->loaded_amp;
+    s->h_nam = s->h_standby_nam;
+    s->loaded_amp = s->standby_amp;
+    s->h_standby_nam = previous;
+    s->standby_amp = previous_amp;
+}
+
+// Replace the signal path without disconnecting the shared Post, capture, or backing playback.
+static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = false)
+{
+    if (!s->graph_begun || !s->h_post || (wire_amp && (!s->h_pre[0] || !s->h_pre[1] || !s->h_nam))) {
         return -1;
     }
 
     const uint8_t act = s->store.active_ch & 1u;
-    const uint8_t inact = act ^ 1u;
+    const bool share_pre = s->store.ch[0].amp == s->store.ch[1].amp;
+    const uint8_t pre_path = share_pre ? 0u : act;
     const bool use_cab = (s->store.cab < kCabOff) && (s->h_cab != 0u);
     const uint32_t post_stage = use_cab ? s->h_cab : s->h_post;
+    const bool crossfade_nam = !share_pre && s->channel_switch == ChannelSwitch::NamOverlap;
+    const bool has_faders = !share_pre && s->h_fader[0] && s->h_fader[1];
+    const bool both = !share_pre && (crossfade_nam || (!has_faders && !s->fallback_triggered));
 
-    g_fx.clear_error();
     g_fx.clear_routes();
-
-    if (s->store.dual_mode == DUAL_PARALLEL) {
-        // Both Pre stages run continuously (preserving independent Gate & Pre-EQ histories)
-        // and sum into the NAM engine; inactive Pre fades smoothly to 0 via P_ACTIVE.
-        g_fx.enable(s->h_pre[0], true);
-        g_fx.enable(s->h_pre[1], true);
-        g_fx.connect(g_fx.Guitar, s->h_pre[0], 1.0f);
-        g_fx.connect(g_fx.Guitar, s->h_pre[1], 1.0f);
-        g_fx.connect(s->h_pre[0], s->h_nam, 1.0f);
-        g_fx.connect(s->h_pre[1], s->h_nam, 1.0f);
-    } else {
-        g_fx.enable(s->h_pre[act], true);
-        g_fx.enable(s->h_pre[inact], false);
-        g_fx.connect(g_fx.Guitar, s->h_pre[act], 1.0f);
-        g_fx.connect(s->h_pre[act], s->h_nam, 1.0f);
+    if (wire_amp && use_cab) {
+        const int rc = g_fx.enable(s->h_cab, true);
+        if (rc != RESONA_OK) return s->last_graph_err = rc;
     }
-
-    g_fx.enable(s->h_nam, true);
-    g_fx.connect(s->h_nam, post_stage, 1.0f);
-
-    if (use_cab) {
-        g_fx.enable(s->h_cab, true);
+    if (wire_amp) {
+        if (share_pre) {
+            set_pre_channel(s->h_pre[0], s->store.ch[act]);
+            const int rc = g_fx.param(s->h_pre[0], kPreActiveParam, 1.0f);
+            if (rc != RESONA_OK) return s->last_graph_err = rc;
+        }
+        const int amp_rc = g_fx.enable(s->h_nam, true);
+        if (amp_rc != RESONA_OK) return s->last_graph_err = amp_rc;
+        if (crossfade_nam) {
+            const int rc = g_fx.enable(s->h_standby_nam, true);
+            if (rc != RESONA_OK) return s->last_graph_err = rc;
+        }
+        for (uint8_t ch = 0u; ch < 2u; ++ch) {
+            if (both || ch == pre_path) {
+                const int rc = g_fx.enable(s->h_pre[ch], true);
+                if (rc != RESONA_OK) return s->last_graph_err = rc;
+            }
+        }
+        for (uint8_t ch = 0u; ch < 2u; ++ch) {
+            if (both || ch == pre_path) {
+                const resona_effect_handle nam = crossfade_nam && ch != act ? s->h_standby_nam : s->h_nam;
+                g_fx.connect(g_fx.Guitar, s->h_pre[ch], 1.0f);
+                g_fx.connect(s->h_pre[ch], nam, 1.0f);
+                if (has_faders) {
+                    g_fx.connect(nam, s->h_fader[ch], 1.0f);
+                    g_fx.connect(s->h_fader[ch], post_stage, 1.0f);
+                }
+            }
+        }
+        if (!has_faders) g_fx.connect(s->h_nam, post_stage, 1.0f);
+    }
+    if (use_cab && (wire_amp || keep_cab)) {
         g_fx.connect(s->h_cab, s->h_post, 1.0f);
-    } else if (s->h_cab) {
-        g_fx.enable(s->h_cab, false);
     }
-
-    g_fx.enable(s->h_post, true);
     g_fx.output(s->h_post, 1.0f);
     g_fx.capture(s->h_post, 1.0f);
+    if (config_bypass(s)) {
+        g_fx.output(g_fx.Guitar, 1.0f);
+        g_fx.capture(g_fx.Guitar, 1.0f);
+    }
 
     // Preserve USB & Bluetooth stereo backing audio playback
     g_fx.connect(g_fx.Usb, g_fx.Output, 1.0f, 0, 0);
@@ -420,7 +630,16 @@ static int commit_routes(AppState *s)
 
     const int rc = g_fx.commit();
     s->last_graph_err = rc;
-    s->graph_ready = (rc == 0);
+    // A rejected graph commit leaves the previously active graph untouched.
+    if (rc == RESONA_OK) {
+        s->graph_ready = wire_amp;
+        s->shared_pre = wire_amp && share_pre;
+        if (wire_amp && !both) g_fx.enable(s->h_pre[pre_path ^ 1u], false);
+        if (wire_amp && s->h_cab && !use_cab) g_fx.enable(s->h_cab, false);
+        if (s->h_standby_nam && !crossfade_nam) g_fx.enable(s->h_standby_nam, false);
+    } else if (crossfade_nam) {
+        g_fx.enable(s->h_standby_nam, false);
+    }
     return rc;
 }
 
@@ -442,26 +661,35 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
     const uint8_t act_ch = s->store.active_ch & 1u;
     const uint8_t want_amp = s->store.ch[act_ch].amp;
 
-    bool need_unwire = force_recreate;
-    if (!s->h_nam || s->loaded_amp != want_amp) need_unwire = true;
-    if (s->store.cab < kCabOff && (!s->h_cab || s->loaded_cab != s->store.cab)) need_unwire = true;
+    const bool replace_cab = force_recreate ||
+        (s->store.cab < kCabOff && (!s->h_cab || s->loaded_cab != s->store.cab));
+    const bool need_unwire = replace_cab || !s->h_nam || s->loaded_amp != want_amp;
 
+    const bool share_pre = s->store.ch[0].amp == s->store.ch[1].amp;
+    if (need_unwire || share_pre) s->channel_switch = ChannelSwitch::Idle;
     if (need_unwire && s->graph_ready) {
-        g_fx.clear_error();
-        g_fx.clear_routes();
-        g_fx.commit();
-        s->graph_ready = false;
+        if (commit_routes(s, false, !replace_cab) != RESONA_OK) {
+            push_pre_active(s, 0u);
+            push_pre_active(s, 1u);
+            return;
+        }
     }
 
     if (force_recreate) {
         if (s->h_nam) { g_fx.destroy(s->h_nam); s->h_nam = 0u; }
+        if (s->h_standby_nam) { g_fx.destroy(s->h_standby_nam); s->h_standby_nam = 0u; }
         if (s->h_cab) { g_fx.destroy(s->h_cab); s->h_cab = 0u; }
+        s->refused_standby_amp = 0xFFu;
     }
 
     for (int c = 0; c < 2; ++c) {
         if (!s->h_pre[c]) {
             g_fx.clear_error();
-            s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre");
+            s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre", "1.1.0");
+            if (!s->h_pre[c] && g_fx.error() == RESONA_ERR_PACK_VERSION) {
+                g_fx.clear_error();
+                s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre");
+            }
         }
     }
 
@@ -496,7 +724,23 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
 
     if (!s->h_post) {
         g_fx.clear_error();
-        s->h_post = g_fx.pack("org.nslab.liteamp-post");
+        s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
+        if (!s->h_post) {
+            char message[64];
+            snprintf(message, sizeof(message), "LiteAmp: Post 1.1.3 unavailable (%d)", g_fx.error());
+            P->log(message);
+            g_fx.clear_error();
+            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.0");
+        }
+        s->config_post = s->h_post != 0u;
+        if (!s->h_post && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
+            g_fx.clear_error();
+            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.0.0");
+        }
+        if (s->config_post) {
+            for (uint8_t i = 0; i < kEqFieldCount; ++i) push_eq_field(s, i, s->store.config.eq[i]);
+            g_fx.param(s->h_post, kPostEqEnable, (float)s->store.config.eq_enabled);
+        }
         if (!s->h_post) {
             char msg[40] = "Post err ";
             int e = -g_fx.error(); int n = 9;
@@ -506,43 +750,283 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
         }
     }
 
-    push_pre_params(s, 0u);
-    push_pre_params(s, 1u);
+    const bool had_faders = s->h_fader[0] && s->h_fader[1];
+    if (s->h_post && s->channel_switch != ChannelSwitch::NamOverlap) prepare_standby_nam(s);
+    if (!share_pre) {
+        for (uint8_t ch = 0u; ch < 2u; ++ch) {
+            set_pre_channel(s->h_pre[ch], s->store.ch[ch]);
+            push_pre_active(s, ch);
+        }
+    }
     push_post_params(s);
-    commit_routes(s);
+    int rc = commit_routes(s);
+    if (rc != RESONA_OK && !had_faders && s->h_fader[0] && s->h_fader[1]) {
+        // Try the same resident NAMs without the optional post-NAM fader nodes.
+        for (auto &fader : s->h_fader) {
+            g_fx.destroy(fader);
+            fader = 0u;
+        }
+        push_pre_active(s, 0u);
+        push_pre_active(s, 1u);
+        rc = commit_routes(s);
+    }
+    if (rc != RESONA_OK && !share_pre && !s->fallback_triggered && !s->h_fader[0]) {
+        s->fallback_triggered = true;
+        if (commit_routes(s) != RESONA_OK) s->fallback_triggered = false;
+    }
+}
+
+static void schedule_channel_switch(AppState *s)
+{
+    const uint32_t now = P->millis ? P->millis() : s->now_ms;
+    s->switch_due = now + kChannelSwitchHoldMs;
+    s->switch_timer_started = P->timer_start && P->timer_start(kTimerChannelSwitch, kChannelSwitchHoldMs, 1u) == RESONA_OK;
+}
+
+static void finish_channel_switch(AppState *s)
+{
+    const ChannelSwitch phase = s->channel_switch;
+    s->channel_switch = ChannelSwitch::Idle;
+    if (phase == ChannelSwitch::NamOverlap) {
+        resona_effect_info target{}, previous{};
+        if (g_fx.info(s->h_nam, &target) == RESONA_OK && target.fault &&
+            g_fx.info(s->h_standby_nam, &previous) == RESONA_OK && !previous.fault) {
+            exchange_nam_handles(s);
+            s->store.active_ch ^= 1u;
+            push_pre_active(s, 0u);
+            push_pre_active(s, 1u);
+            push_post_params(s);
+            update_physical_led(s);
+            set_toast(s, "NAM OVERLOAD", 2000u);
+        }
+        if (commit_routes(s) != RESONA_OK) g_fx.enable(s->h_standby_nam, false);
+    } else if (phase == ChannelSwitch::FadeOut) {
+        const uint8_t previous = s->store.active_ch;
+        s->store.active_ch = s->pending_ch;
+        if (s->h_standby_nam && s->standby_amp == s->store.ch[s->pending_ch].amp) {
+            exchange_nam_handles(s);
+            if (commit_routes(s) != RESONA_OK) {
+                exchange_nam_handles(s);
+                s->store.active_ch = previous;
+                commit_routes(s);
+                set_toast(s, "AMP SWITCH FAILED", 2000u);
+            }
+            push_pre_active(s, 0u);
+            push_pre_active(s, 1u);
+            push_post_params(s);
+        } else {
+            // Keep the shared Post running on the temporary routes while the single NAM is replaced.
+            rebuild_audio_engine(s, false);
+            if (!s->graph_ready || s->loaded_amp != s->store.ch[s->pending_ch].amp) {
+                s->store.active_ch = previous;
+                rebuild_audio_engine(s, false);
+                set_toast(s, "AMP SWITCH FAILED", 2000u);
+            }
+        }
+        update_physical_led(s);
+        s->dirty = true;
+    }
 }
 
 static void switch_channel(AppState *s, uint8_t next_ch)
 {
     next_ch &= 1u;
-    if (s->store.active_ch == next_ch) return;
-    const uint8_t prev_amp = s->store.ch[s->store.active_ch & 1u].amp;
-    const uint8_t next_amp = s->store.ch[next_ch].amp;
-    s->store.active_ch = next_ch;
-
-    if (prev_amp == next_amp && s->h_nam && s->graph_ready) {
-        // Same amp head on CH A & CH B -> true 0 ms gapless parameter & Pre-stage crossfade!
-        push_pre_params(s, 0u);
-        push_pre_params(s, 1u);
-        push_post_params(s);
-        if (s->store.dual_mode == DUAL_STANDBY) {
-            commit_routes(s);
-        }
-    } else {
-        // Different amp heads -> fast hot-swap of NAM node while keeping Pre/Cab/Post (delay tail!) alive
-        rebuild_audio_engine(s, false);
+    if (s->channel_switch == ChannelSwitch::FadeOut) {
+        if (next_ch != s->store.active_ch) return;
+        s->channel_switch = ChannelSwitch::Idle;
+        push_pre_active(s, 0u);
+        push_pre_active(s, 1u);
+        return;
     }
+    if (s->store.active_ch == next_ch) return;
+
+    if (s->graph_ready && s->shared_pre && s->channel_switch == ChannelSwitch::Idle &&
+        s->loaded_amp == s->store.ch[next_ch].amp && s->loaded_amp == s->store.ch[next_ch ^ 1u].amp) {
+        s->store.active_ch = next_ch;
+        push_pre_params(s, next_ch);
+        push_post_channel_params(s);
+        update_physical_led(s);
+        s->dirty = true;
+        return;
+    }
+
+    const bool resident_target = s->h_standby_nam && s->standby_amp == s->store.ch[next_ch].amp;
+    if (!s->graph_ready) {
+        s->channel_switch = ChannelSwitch::Idle;
+        s->store.active_ch = next_ch;
+        rebuild_audio_engine(s, false);
+    } else if (resident_target && (s->channel_switch == ChannelSwitch::NamOverlap || can_overlap_nam(s))) {
+        if (s->channel_switch != ChannelSwitch::NamOverlap) {
+            s->channel_switch = ChannelSwitch::NamOverlap;
+            if (commit_routes(s) != RESONA_OK) s->channel_switch = ChannelSwitch::Idle;
+        }
+        if (s->channel_switch == ChannelSwitch::NamOverlap) {
+            exchange_nam_handles(s);
+            s->store.active_ch = next_ch;
+            push_pre_active(s, next_ch ^ 1u);
+            push_pre_active(s, next_ch);
+            push_post_params(s);
+            schedule_channel_switch(s);
+            update_physical_led(s);
+            s->dirty = true;
+            return;
+        }
+    }
+
+    if (s->store.active_ch == next_ch) {
+        update_physical_led(s);
+        s->dirty = true;
+        return;
+    }
+    if (resident_target || s->loaded_amp != s->store.ch[next_ch].amp || (s->h_fader[0] && s->h_fader[1])) {
+        s->pending_ch = next_ch;
+        s->channel_switch = ChannelSwitch::FadeOut;
+        push_pre_active(s, 0u);
+        push_pre_active(s, 1u);
+        schedule_channel_switch(s);
+        return;
+    }
+    const uint8_t previous = s->store.active_ch;
+    s->store.active_ch = next_ch;
+    if (commit_routes(s) != RESONA_OK) {
+        s->store.active_ch = previous;
+        set_toast(s, "AMP SWITCH FAILED", 2000u);
+        return;
+    }
+    if (!s->shared_pre) {
+        push_pre_active(s, 0u);
+        push_pre_active(s, 1u);
+    }
+    push_post_params(s);
     update_physical_led(s);
     s->dirty = true;
 }
 
 static void toggle_mute(AppState *s)
 {
+    const bool was_bypassed = config_bypass(s);
     s->muted = !s->muted;
-    push_post_params(s);
+    if (s->graph_ready && was_bypassed != config_bypass(s) && commit_routes(s) != RESONA_OK) {
+        s->muted = !s->muted;
+        set_toast(s, "AUDIO ROUTE FAILED", 1800u);
+        return;
+    }
+    push_post_mute(s);
     update_physical_led(s);
     set_toast(s, s->muted ? "MUTED" : "LIVE", 900u);
     s->dirty = true;
+}
+
+static bool set_config_audio(AppState *s, bool in_menu, bool bypass)
+{
+    const bool was_open = s->in_menu;
+    const bool old_mode = s->store.config.bypass;
+    const bool was_bypassed = config_bypass(s);
+    s->in_menu = in_menu;
+    s->store.config.bypass = bypass;
+    if (in_menu) push_post_mute(s);
+    if (s->graph_ready && was_bypassed != config_bypass(s) && commit_routes(s) != RESONA_OK) {
+        s->in_menu = was_open;
+        s->store.config.bypass = old_mode;
+        push_post_mute(s);
+        set_toast(s, "AUDIO ROUTE FAILED", 1800u);
+        return false;
+    }
+    if (!in_menu) push_post_mute(s);
+    s->dirty = true;
+    return true;
+}
+
+static bool matching(const AppState *s)
+{
+    return s->match_phase >= MatchPhase::WaitA && s->match_phase <= MatchPhase::SampleB;
+}
+
+static int send_match(AppState *s, MatchCommand command)
+{
+    return g_fx.param(s->h_post, kPostMatchCommand, static_cast<float>(command));
+}
+
+static void stop_match(AppState *s, bool apply)
+{
+    const int rc = send_match(s, apply ? MatchCommand::Apply : MatchCommand::Cancel);
+    s->match_phase = apply && rc == RESONA_OK ? MatchPhase::Done : MatchPhase::Failed;
+    switch_channel(s, s->match_return_ch);
+    s->dirty = true;
+}
+
+static void set_config_page(AppState *s, ConfigPage page)
+{
+    const bool eq_was_open = s->config_page == ConfigPage::Eq;
+    const bool eq_is_open = page == ConfigPage::Eq;
+    if (eq_was_open != eq_is_open && P->input_config) {
+        P->input_config(RESONA_INPUT_CUSTOMIZE, eq_is_open ? RESONA_INPUT_DOUBLE : 0u);
+    }
+    s->config_page = page;
+    s->dirty = true;
+}
+
+static void close_config(AppState *s)
+{
+    if (matching(s)) stop_match(s, false);
+    if (set_config_audio(s, false, s->store.config.bypass)) set_config_page(s, ConfigPage::Menu);
+}
+
+static void start_match(AppState *s)
+{
+    if (!s->graph_ready || !s->config_post || !P->meters ||
+        s->store.ch[0].out_norm == 0u || s->store.ch[1].out_norm == 0u) {
+        s->match_phase = MatchPhase::Failed;
+        s->dirty = true;
+        return;
+    }
+    s->match_return_ch = s->store.active_ch;
+    s->match_started = s->now_ms;
+    s->match_phase = MatchPhase::WaitA;
+    switch_channel(s, 0u);
+    s->dirty = true;
+}
+
+static void advance_match(AppState *s, uint32_t ms)
+{
+    if (!matching(s)) return;
+    const bool channel_b = s->match_phase == MatchPhase::WaitB || s->match_phase == MatchPhase::SampleB;
+    const bool waiting = s->match_phase == MatchPhase::WaitA || s->match_phase == MatchPhase::WaitB;
+    const uint32_t elapsed = s->now_ms - s->match_started;
+    if (waiting) {
+        if (elapsed >= 2000u) {
+            stop_match(s, false);
+        } else if (elapsed >= kMatchSettleMs && s->channel_switch == ChannelSwitch::Idle &&
+                   s->store.active_ch == (channel_b ? 1u : 0u)) {
+            if (send_match(s, channel_b ? MatchCommand::StartB : MatchCommand::StartA) != RESONA_OK) {
+                stop_match(s, false);
+                return;
+            }
+            s->match_started = s->now_ms;
+            s->match_signal_ms = 0u;
+            s->match_phase = channel_b ? MatchPhase::SampleB : MatchPhase::SampleA;
+            s->dirty = true;
+        }
+        return;
+    }
+
+    if (s->in_level) s->match_signal_ms += ms < 50u ? ms : 50u;
+    if (elapsed >= kMatchListenMs) {
+        if (s->match_signal_ms < 350u) {
+            stop_match(s, false);
+        } else if (channel_b) {
+            stop_match(s, true);
+        } else {
+            if (send_match(s, MatchCommand::Pause) != RESONA_OK) {
+                stop_match(s, false);
+                return;
+            }
+            s->match_started = s->now_ms;
+            s->match_phase = MatchPhase::WaitB;
+            switch_channel(s, 1u);
+            s->dirty = true;
+        }
+    }
 }
 
 static void reset_focused_control(AppState *s)
@@ -704,18 +1188,14 @@ static void draw_vertical_meter(const resona_ui *ui, int32_t x, uint8_t level, b
     }
 }
 
-static void draw_knob_dial(const resona_ui *ui, const AppState *s, int32_t cx, int32_t cy,
-                           float norm01, bool focused, bool bipolar,
-                           const char *label, const char *val_str,
-                           uint16_t accent, uint16_t accent_dim)
+static void draw_knob_face(const resona_ui *ui, int32_t cx, int32_t cy, int32_t r,
+                           float norm01, bool focused, uint16_t accent, uint16_t accent_dim)
 {
     if (norm01 < 0.0f) norm01 = 0.0f;
     if (norm01 > 1.0f) norm01 = 1.0f;
 
     const uint16_t ring_base = focused ? accent : rgb565(52, 62, 78);
     const uint16_t body_col = focused ? rgb565(28, 35, 48) : rgb565(20, 25, 34);
-    const int32_t r = 17;
-
     if (ui->ext == RESONA_UI_EXT_MAGIC && ui->ellipse_fill && ui->ellipse && ui->dots && ui->line) {
         ui->ellipse_fill(ui->ctx, cx, cy, r, r, body_col);
         ui->ellipse(ui->ctx, cx, cy, r, r, ring_base);
@@ -735,9 +1215,17 @@ static void draw_knob_dial(const resona_ui *ui, const AppState *s, int32_t cx, i
         const int32_t py = cy + (int32_t)(resona_sinf(rad) * (float)(r - 3));
         ui->line(ui->ctx, cx, cy, px, py, focused ? rgb565(255, 255, 255) : accent);
     } else {
-        draw_box_frame(ui, cx - 16, cy - 16, 32, 32, body_col, ring_base, focused ? 2 : 1);
+        draw_box_frame(ui, cx - r + 1, cy - r + 1, 2 * (r - 1), 2 * (r - 1),
+                       body_col, ring_base, focused ? 2 : 1);
     }
+}
 
+static void draw_knob_dial(const resona_ui *ui, const AppState *s, int32_t cx, int32_t cy,
+                           float norm01, bool focused, bool bipolar,
+                           const char *label, const char *val_str,
+                           uint16_t accent, uint16_t accent_dim)
+{
+    draw_knob_face(ui, cx, cy, 17, norm01, focused, accent, accent_dim);
     (void)bipolar;
     const uint16_t lbl_col = focused ? accent : rgb565(138, 150, 170);
     const uint16_t val_col = focused ? rgb565(245, 248, 255) : rgb565(205, 214, 228);
@@ -753,45 +1241,165 @@ static void draw_knob_dial(const resona_ui *ui, const AppState *s, int32_t cx, i
     }
 }
 
-static void draw_menu_overlay(const resona_ui *ui, const AppState *s, uint16_t accent)
+static constexpr uint8_t kConfigVisibleRows = 3u;
+
+static void draw_config_frame(const resona_ui *ui, uint16_t accent, const char *title, const char *hint,
+                              unsigned page = 0u, unsigned pages = 1u)
 {
-    draw_box_frame(ui, 18, 14, 284, 144, rgb565(16, 20, 28), accent, 2);
-    draw_text13(ui, s, 28, 20, accent, "LITEAMP SETTINGS");
-    draw_text10(ui, s, 196, 22, rgb565(130, 142, 160), "n-s-lab.tokyo");
-    ui->rect(ui->ctx, 26, 38, 268, 1, rgb565(48, 58, 74));
+    ui->clear(ui->ctx, rgb565(12, 15, 20));
+    draw_box_frame(ui, 12, 10, 296, 152, rgb565(16, 20, 28), accent, 2);
+    ui->text(ui->ctx, 24, 21, 2u, rgb565(245, 248, 255), title);
+    if (pages > 1u) {
+        char marker[12];
+        snprintf(marker, sizeof(marker), "%u/%u", page + 1u, pages);
+        const int32_t x = 296 - static_cast<int32_t>(strlen(marker)) * 12;
+        ui->text(ui->ctx, x, 21, 2u, rgb565(172, 188, 211), marker);
+    }
+    ui->rect(ui->ctx, 22, 40, 276, 1, rgb565(55, 66, 81));
+    if (hint) ui->text(ui->ctx, 24, 148, 1u, rgb565(172, 188, 211), hint);
+}
 
-    char vals[MENU_COUNT][28];
-    P->format(vals[MENU_DUAL_MODE], sizeof(vals[0]), "%s (CPU %u%%)",
-              s->store.dual_mode == DUAL_PARALLEL ? "PARALLEL 0ms" : "HOT STANDBY",
-              (unsigned)s->cpu_pct);
+static void draw_config_row(const resona_ui *ui, uint16_t accent, uint8_t row, bool selected,
+                            const char *label, const char *value)
+{
+    const int32_t y = 45 + (int32_t)row * 32;
+    if (selected) {
+        ui->rect(ui->ctx, 20, y, 280, 28, rgb565(42, 52, 67));
+        ui->rect(ui->ctx, 20, y, 4, 28, accent);
+    }
+    const uint16_t color = selected ? rgb565(249, 251, 255) : rgb565(172, 188, 211);
+    ui->text(ui->ctx, 30, y + 7, 2u, color, label);
+    const int32_t x = 294 - static_cast<int32_t>(strlen(value)) * 12;
+    ui->text(ui->ctx, x, y + 7, 2u, color, value);
+}
 
-    const char *lat_lbl = (s->block_frames <= 64) ? "LIVE (64f)" : (s->block_frames <= 128 ? "BALANCED (128f)" : "MIX (256f)");
-    P->format(vals[MENU_LATENCY], sizeof(vals[0]), "%s", lat_lbl);
-    P->format(vals[MENU_COPY_CH], sizeof(vals[0]), s->store.active_ch == 0 ? "CH A -> CH B" : "CH B -> CH A");
-    P->format(vals[MENU_SAVE], sizeof(vals[0]), "WRITE TO FLASH");
-    P->format(vals[MENU_BACK], sizeof(vals[0]), "RETURN");
+static void draw_centered_text(const resona_ui *ui, int32_t cx, int32_t y, uint32_t scale,
+                               uint16_t color, const char *text)
+{
+    const int32_t half_width = static_cast<int32_t>(strlen(text) * scale * 3u);
+    ui->text(ui->ctx, cx - half_width, y, scale, color, text);
+}
+
+static void format_eq_gain(char *text, size_t size, int half_db, const char *unit)
+{
+    const int magnitude = half_db < 0 ? -half_db : half_db;
+    const char *sign = half_db < 0 ? "-" : (half_db > 0 ? "+" : "");
+    snprintf(text, size, "%s%d.%d%s", sign, magnitude / 2, (magnitude % 2) * 5, unit);
+}
+
+static void draw_eq_settings(const resona_ui *ui, const AppState *s, uint16_t accent)
+{
+    draw_config_frame(ui, accent, "GLOBAL EQ", nullptr);
+    const uint16_t bright = rgb565(245, 248, 255);
+    const uint16_t subdued = rgb565(172, 188, 211);
+    const char *status = !s->config_post ? "NO POST" : (s->store.config.eq_enabled ? "EQ ON" : "EQ OFF");
+    const int32_t status_x = 296 - static_cast<int32_t>(strlen(status)) * 12;
+    ui->text(ui->ctx, status_x, 21, 2u, s->store.config.eq_enabled && s->config_post ? bright : subdued, status);
+
+    const EqSelection selected = eq_selection(s->eq_row);
+    for (uint8_t band = 0; band < kEqBandCount; ++band) {
+        const int32_t x = 23 + 69 * band;
+        const bool focused = band == selected.band;
+        const uint16_t color = focused ? bright : subdued;
+        ui->rect(ui->ctx, x, 43, 66, 28, focused ? rgb565(43, 55, 72) : rgb565(24, 30, 41));
+        if (focused) ui->rect(ui->ctx, x, 69, 66, 2, accent);
+        draw_centered_text(ui, x + 33, 46, 2u, color, kEqBands[band].tab);
+        char gain[12];
+        format_eq_gain(gain, sizeof(gain), s->store.config.eq[kEqBands[band].first_field + 1u], " dB");
+        draw_centered_text(ui, x + 33, 61, 1u, color, gain);
+    }
+
+    const EqBand &band = kEqBands[selected.band];
+    for (uint8_t dial = 0; dial < band.fields; ++dial) {
+        const uint8_t field = band.first_field + dial;
+        const EqField &spec = kEqFields[field];
+        const int value = s->store.config.eq[field];
+        const bool focused = dial == selected.dial;
+        const int32_t x = band.fields == 2u ? 101 + 118 * dial : 68 + 92 * dial;
+        const uint16_t color = focused ? bright : subdued;
+        float position = (float)(value - spec.min) / (float)(spec.max - spec.min);
+        const char *label;
+        char text[12];
+        if (spec.unit == EqField::Hz) {
+            label = "FREQ (Hz)";
+            position = resona_log2f((float)value / spec.min) / resona_log2f((float)spec.max / spec.min);
+            snprintf(text, sizeof(text), "%d", value);
+        } else if (spec.unit == EqField::Db) {
+            label = "GAIN (dB)";
+            format_eq_gain(text, sizeof(text), value, "");
+        } else {
+            label = "Q";
+            snprintf(text, sizeof(text), "%d.%d", value / 10, value % 10);
+        }
+        draw_knob_face(ui, x, 97, 17, position, focused, accent, subdued);
+        draw_centered_text(ui, x, 121, 1u, color, label);
+        draw_centered_text(ui, x, 131, 2u, color, text);
+    }
+    ui->text(ui->ctx, 24, 145, 1u, subdued, "E1 SELECT   E2 TURN:ADJ CLICK:EQ");
+    ui->text(ui->ctx, 24, 153, 1u, subdued, "2X RESET   HOLD E1:BACK E2:HOME");
+}
+
+static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t accent)
+{
+    draw_config_frame(ui, accent, "AUTO GAIN MATCH", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT");
+    const char *status = "PLAY THE SAME PHRASE";
+    switch (s->match_phase) {
+    case MatchPhase::WaitA: status = "GET READY FOR CH A"; break;
+    case MatchPhase::SampleA: status = "CH A  PLAY NOW"; break;
+    case MatchPhase::WaitB: status = "GET READY FOR CH B"; break;
+    case MatchPhase::SampleB: status = "CH B  REPEAT PHRASE"; break;
+    case MatchPhase::Done: status = "MEASUREMENT DONE"; break;
+    case MatchPhase::Failed: status = "CHECK INPUT / OUTPUT"; break;
+    default: break;
+    }
+    ui->text(ui->ctx, 30, 52, 2u, rgb565(245, 248, 255), status);
+    if (!matching(s)) {
+        draw_config_row(ui, accent, 1u, !s->match_clear_selected, "MEASURE A AND B", "START");
+        draw_config_row(ui, accent, 2u, s->match_clear_selected, "MATCH TRIM", "CLEAR");
+    }
+}
+
+static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
+{
+    if (s->config_page == ConfigPage::Eq) {
+        draw_eq_settings(ui, s, accent);
+        return;
+    }
+    if (s->config_page == ConfigPage::Match) {
+        draw_match_settings(ui, s, accent);
+        return;
+    }
+    const unsigned page = s->menu_row / kConfigVisibleRows;
+    const int first = (int)page * kConfigVisibleRows;
+    const unsigned pages = (MENU_COUNT + kConfigVisibleRows - 1u) / kConfigVisibleRows;
+    draw_config_frame(ui, accent, "SETTINGS", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT", page, pages);
+
+    const char *values[MENU_COUNT] = {
+        (s->block_frames <= 64) ? "64 FRAMES" : (s->block_frames <= 128 ? "128 FRAMES" : "256 FRAMES"),
+        s->store.config.bypass ? "BYPASS" : "MUTE",
+        s->store.active_ch == 0 ? "A TO B" : "B TO A",
+        s->config_post ? (s->store.config.eq_enabled ? "ON" : "OFF") : "N/A",
+        s->config_post ? "EDIT" : "VIEW",
+        s->config_post ? "OPEN" : "N/A",
+        "SAVE",
+        "RETURN",
+    };
 
     static const char *const kRowNames[MENU_COUNT] = {
-        "2CH ENGINE",
         "LATENCY",
+        "CONFIG AUDIO",
         "COPY TONE",
+        "GLOBAL EQ",
+        "EQ SETTINGS",
+        "AUTO GAIN MATCH",
         "SAVE STATE",
         "CLOSE",
     };
 
-    for (uint8_t i = 0u; i < MENU_COUNT; ++i) {
-        const int32_t ry = 43 + (int32_t)i * 19;
-        const bool sel = (s->menu_row == i);
-        if (sel) {
-            ui->rect(ui->ctx, 24, ry - 1, 272, 17, rgb565(30, 38, 52));
-            ui->rect(ui->ctx, 24, ry - 1, 3, 17, accent);
-        }
-        draw_text10(ui, s, 32, ry + 1, sel ? rgb565(245, 248, 255) : rgb565(160, 172, 190), kRowNames[i]);
-        const int32_t vw = text10_w(s, vals[i]);
-        draw_text10(ui, s, 290 - vw, ry + 1, sel ? accent : rgb565(215, 222, 235), vals[i]);
+    for (uint8_t i = 0u; i < kConfigVisibleRows && first + i < MENU_COUNT; ++i) {
+        const int row = first + i;
+        draw_config_row(ui, accent, i, s->menu_row == row, kRowNames[row], values[row]);
     }
-
-    draw_text10(ui, s, 28, 141, rgb565(120, 132, 150), "E1:MOVE/ACT   E2:CHANGE   HOLD:EXIT");
 }
 
 static void draw_mute_overlay(const resona_ui *ui, const AppState *s, uint16_t accent)
@@ -801,7 +1409,7 @@ static void draw_mute_overlay(const resona_ui *ui, const AppState *s, uint16_t a
     const int32_t tw = text13_w(s, title);
     draw_text13(ui, s, 160 - tw / 2, 48, rgb565(255, 64, 85), title);
 
-    const char *sub = "SILENT TUNING / STANDBY";
+    const char *sub = "GUITAR OUTPUT PAUSED";
     const int32_t sw = text10_w(s, sub);
     draw_text10(ui, s, 160 - sw / 2, 68, rgb565(180, 190, 208), sub);
 
@@ -812,7 +1420,7 @@ static void draw_mute_overlay(const resona_ui *ui, const AppState *s, uint16_t a
         ui->rect(ui->ctx, 58, 90, fill, 10, accent);
     }
 
-    const char *hint = "PRESS OR HOLD ENC2 TO UNMUTE";
+    const char *hint = "ENC2: PRESS TO UNMUTE / HOLD FOR CONFIG";
     const int32_t hw = text10_w(s, hint);
     draw_text10(ui, s, 160 - hw / 2, 112, accent, hint);
 }
@@ -827,9 +1435,15 @@ static void draw_main(AppState *s)
     const uint8_t act_ch = s->store.active_ch & 1u;
     const ChannelParams &cp = s->store.ch[act_ch];
     const AmpModelInfo &amp_info = kAmps[cp.amp < kNumAmps ? cp.amp : 5u];
-    const AmpModelInfo &other_info = kAmps[s->store.ch[act_ch ^ 1u].amp < kNumAmps ? s->store.ch[act_ch ^ 1u].amp : 5u];
-
     const uint16_t accent = rgb565(amp_info.r, amp_info.g, amp_info.b);
+    if (s->in_menu) {
+        draw_config_menu(ui, s, accent);
+        P->screen_present(0, 0, 0, 0);
+        s->dirty = false;
+        return;
+    }
+
+    const AmpModelInfo &other_info = kAmps[s->store.ch[act_ch ^ 1u].amp < kNumAmps ? s->store.ch[act_ch ^ 1u].amp : 5u];
     const uint16_t accent_dim = dim_rgb(amp_info.r, amp_info.g, amp_info.b, 55u);
     const uint16_t other_col = dim_rgb(other_info.r, other_info.g, other_info.b, 70u);
 
@@ -950,16 +1564,14 @@ static void draw_main(AppState *s)
     } else if (!s->graph_ready && s->graph_begun) {
         draw_text10(ui, s, 72, 153, rgb565(255, 170, 60), "SIMULATOR / PACK PREVIEW");
     } else {
-        const char *mode_tag = (s->store.dual_mode == DUAL_PARALLEL) ? "2CH:0ms" : "2CH:STBY";
-        draw_text10(ui, s, 68, 153, rgb565(118, 130, 148), "E1:SEL  2x:SAVE  E2:A/B");
+        const char *mode_tag = s->shared_pre ? "2CH:SHARED" : (s->h_standby_nam ? "2 NAM" : "1 NAM");
+        draw_text10(ui, s, 68, 153, rgb565(118, 130, 148), "E1:SEL  E2:A/B  HOLD:CFG");
         const int32_t mw = text10_w(s, mode_tag);
         draw_text10(ui, s, 298 - mw, 153, accent_dim, mode_tag);
     }
 
     if (s->muted) {
         draw_mute_overlay(ui, s, accent);
-    } else if (s->in_menu) {
-        draw_menu_overlay(ui, s, accent);
     }
 
     P->screen_present(0, 0, 0, 0);
@@ -968,63 +1580,123 @@ static void draw_main(AppState *s)
 
 // ---- App lifecycle & input --------------------------------------------------
 
+static void handle_eq_input(AppState *s, const resona_event &in)
+{
+    const bool selector = in.input == RESONA_INPUT_SELECTOR;
+    const bool customize = in.input == RESONA_INPUT_CUSTOMIZE;
+    if (!selector && !customize) return;
+    if (in.kind == RESONA_EVENT_LONG) {
+        if (selector) set_config_page(s, ConfigPage::Menu);
+        else close_config(s);
+        return;
+    }
+    if (selector && in.kind == RESONA_EVENT_TURN) {
+        int next = ((int)s->eq_row + in.value) % kEqFieldCount;
+        if (next < 0) next += kEqFieldCount;
+        s->eq_row = (uint8_t)next;
+        s->dirty = true;
+        return;
+    }
+    if (customize && in.kind == RESONA_EVENT_CLICK) {
+        toggle_eq(s);
+        return;
+    }
+    const bool adjust = customize && in.kind == RESONA_EVENT_TURN;
+    if (!s->config_post || (!adjust && in.kind != RESONA_EVENT_DOUBLE)) return;
+
+    const EqSelection selected = eq_selection(s->eq_row);
+    const uint8_t field = kEqBands[selected.band].first_field + selected.dial;
+    const EqField &spec = kEqFields[field];
+    int16_t &value = s->store.config.eq[field];
+    int next = spec.def;
+    if (adjust) {
+        const int step = spec.unit == EqField::Hz ? clampi(value / 16, 1, 1000) : 1;
+        next = clampi(value + clampi(in.value, -24, 24) * step, spec.min, spec.max);
+    }
+    if (next != value && push_eq_field(s, field, next) == RESONA_OK) {
+        value = (int16_t)next;
+        s->dirty = true;
+    }
+}
+
 static void handle_menu_input(AppState *s, const resona_event &in)
 {
-    if (in.input == RESONA_INPUT_SELECTOR) {
-        if (in.kind == RESONA_EVENT_TURN) {
-            int next = ((int)s->menu_row + in.value) % (int)MENU_COUNT;
-            if (next < 0) next += (int)MENU_COUNT;
-            s->menu_row = (uint8_t)next;
-            s->dirty = true;
-        } else if (in.kind == RESONA_EVENT_LONG) {
-            s->in_menu = false;
+    if (s->config_page == ConfigPage::Eq) {
+        handle_eq_input(s, in);
+        return;
+    }
+    if (in.kind == RESONA_EVENT_LONG && (in.input == RESONA_INPUT_SELECTOR || in.input == RESONA_INPUT_CUSTOMIZE)) {
+        close_config(s);
+        return;
+    }
+    if (in.input != RESONA_INPUT_SELECTOR) return;
+    if (s->config_page == ConfigPage::Match) {
+        if (matching(s)) return;
+        if (in.kind == RESONA_EVENT_TURN && (in.value % 2)) {
+            s->match_clear_selected = !s->match_clear_selected;
             s->dirty = true;
         } else if (in.kind == RESONA_EVENT_CLICK) {
-            if (s->menu_row == MENU_DUAL_MODE) {
-                s->store.dual_mode = (s->store.dual_mode == DUAL_PARALLEL) ? DUAL_STANDBY : DUAL_PARALLEL;
-                commit_routes(s);
-            } else if (s->menu_row == MENU_LATENCY) {
-                const int32_t next_bf = (s->block_frames <= 64) ? 128 : (s->block_frames <= 128 ? 256 : 64);
-                if (P->setting_set && P->setting_set(RESONA_SETTING_BLOCK_FRAMES, next_bf) == 0) {
-                    s->block_frames = next_bf;
-                }
-            } else if (s->menu_row == MENU_COPY_CH) {
-                const uint8_t src = s->store.active_ch & 1u;
-                const uint8_t dst = src ^ 1u;
-                s->store.ch[dst] = s->store.ch[src];
-                rebuild_audio_engine(s, false);
-                set_toast(s, src == 0 ? "COPIED A -> B" : "COPIED B -> A");
-                s->in_menu = false;
-            } else if (s->menu_row == MENU_SAVE) {
-                save_store(s);
-                set_toast(s, "SETTINGS SAVED");
-                s->in_menu = false;
-            } else if (s->menu_row == MENU_BACK) {
-                s->in_menu = false;
-            }
-            s->dirty = true;
-        }
-    } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
-        if (in.kind == RESONA_EVENT_TURN && in.value != 0) {
-            if (s->menu_row == MENU_DUAL_MODE) {
-                s->store.dual_mode = (s->store.dual_mode == DUAL_PARALLEL) ? DUAL_STANDBY : DUAL_PARALLEL;
-                commit_routes(s);
+            if (s->match_clear_selected) {
+                if (send_match(s, MatchCommand::Clear) == RESONA_OK) s->match_phase = MatchPhase::Ready;
                 s->dirty = true;
-            } else if (s->menu_row == MENU_LATENCY) {
-                int32_t next_bf = s->block_frames;
-                if (in.value > 0) next_bf = (s->block_frames <= 64) ? 128 : 256;
-                else next_bf = (s->block_frames >= 256) ? 128 : 64;
-                if (next_bf != s->block_frames && P->setting_set &&
-                    P->setting_set(RESONA_SETTING_BLOCK_FRAMES, next_bf) == 0) {
-                    s->block_frames = next_bf;
-                    s->dirty = true;
-                }
+            } else {
+                start_match(s);
             }
-        } else if (in.kind == RESONA_EVENT_CLICK || in.kind == RESONA_EVENT_LONG) {
-            s->in_menu = false;
-            s->dirty = true;
         }
+        return;
     }
+    if (in.kind == RESONA_EVENT_TURN) {
+        int next = ((int)s->menu_row + in.value) % (int)MENU_COUNT;
+        if (next < 0) next += (int)MENU_COUNT;
+        s->menu_row = (uint8_t)next;
+        s->dirty = true;
+        return;
+    }
+    if (in.kind != RESONA_EVENT_CLICK) return;
+
+    switch (s->menu_row) {
+    case MENU_LATENCY: {
+        const int32_t next_bf = (s->block_frames <= 64) ? 128 : (s->block_frames <= 128 ? 256 : 64);
+        if (P->setting_set && P->setting_set(RESONA_SETTING_BLOCK_FRAMES, next_bf) == RESONA_OK) {
+            s->block_frames = next_bf;
+        }
+        break;
+    }
+    case MENU_AUDIO:
+        set_config_audio(s, true, !s->store.config.bypass);
+        break;
+    case MENU_EQ_ENABLE:
+        toggle_eq(s);
+        break;
+    case MENU_EQ_EDIT:
+        s->eq_row = 0u;
+        set_config_page(s, ConfigPage::Eq);
+        break;
+    case MENU_GAIN_MATCH:
+        if (s->config_post) {
+            s->match_phase = MatchPhase::Ready;
+            s->match_clear_selected = false;
+            set_config_page(s, ConfigPage::Match);
+        }
+        break;
+    case MENU_COPY_CH: {
+        const uint8_t src = s->store.active_ch & 1u;
+        s->store.ch[src ^ 1u] = s->store.ch[src];
+        rebuild_audio_engine(s, false);
+        close_config(s);
+        set_toast(s, src == 0 ? "COPIED A -> B" : "COPIED B -> A");
+        break;
+    }
+    case MENU_SAVE:
+        save_store(s);
+        close_config(s);
+        set_toast(s, "SETTINGS SAVED");
+        break;
+    case MENU_BACK:
+        close_config(s);
+        break;
+    }
+    s->dirty = true;
 }
 
 static int init(void *state, const resona_platform *platform)
@@ -1038,8 +1710,12 @@ static int init(void *state, const resona_platform *platform)
     s->font13_ok = resona_font_valid(&kFontChakra13) != 0;
     s->font10_ok = resona_font_valid(&kFontChakra10) != 0;
 
-    if (!P->app_store_read || P->app_store_read(0u, &s->store, sizeof(s->store)) != RESONA_OK) {
+    constexpr uint32_t config_offset = offsetof(PersistentStore, config);
+    if (!P->app_store_read || P->app_store_read(0u, &s->store, config_offset) != RESONA_OK) {
         set_defaults(s->store);
+        s->store.config = {};
+    } else if (P->app_store_read(config_offset, &s->store.config, sizeof(s->store.config)) != RESONA_OK) {
+        s->store.config = {};
     }
     validate_store(s->store);
 
@@ -1056,13 +1732,15 @@ static int init(void *state, const resona_platform *platform)
     }
 
     if (P->input_config) {
-        // Enable double-click on Enc1 for quick Save; instant press on Enc2 is off so Long-press Mute works
+        // Enable double-click on Enc1 for quick Save. Enc2 distinguishes A/B from Config.
         P->input_config(RESONA_INPUT_SELECTOR, RESONA_INPUT_DOUBLE);
         P->input_config(RESONA_INPUT_CUSTOMIZE, 0u);
     }
 
     s->loaded_amp = 0xFFu;
     s->loaded_cab = 0xFFu;
+    s->standby_amp = 0xFFu;
+    s->refused_standby_amp = 0xFFu;
 
     scan_assets(s);
     rebuild_audio_engine(s, false);
@@ -1085,15 +1763,18 @@ static void event(void *state, const resona_app_event *ev)
     switch (ev->kind) {
     case RESONA_APP_EV_INPUT: {
         const resona_event &in = ev->u.input;
-        if (s->muted) {
-            if (in.input == RESONA_INPUT_CUSTOMIZE &&
-                (in.kind == RESONA_EVENT_CLICK || in.kind == RESONA_EVENT_LONG)) {
-                toggle_mute(s);
-            }
-            return;
-        }
         if (s->in_menu) {
             handle_menu_input(s, in);
+            return;
+        }
+        if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_LONG) {
+            s->menu_row = MENU_LATENCY;
+            set_config_page(s, ConfigPage::Menu);
+            set_config_audio(s, true, s->store.config.bypass);
+            return;
+        }
+        if (s->muted) {
+            if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_CLICK) toggle_mute(s);
             return;
         }
 
@@ -1108,18 +1789,13 @@ static void event(void *state, const resona_app_event *ev)
             } else if (in.kind == RESONA_EVENT_DOUBLE) {
                 save_store(s);
                 set_toast(s, "SAVED CH A + B");
-            } else if (in.kind == RESONA_EVENT_LONG) {
-                s->in_menu = true;
-                s->menu_row = 0u;
-                s->dirty = true;
             }
         } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
             if (in.kind == RESONA_EVENT_TURN) {
                 adjust_focused_control(s, in.value);
             } else if (in.kind == RESONA_EVENT_CLICK) {
-                switch_channel(s, s->store.active_ch ^ 1u);
-            } else if (in.kind == RESONA_EVENT_LONG) {
-                toggle_mute(s);
+                const uint8_t requested = s->channel_switch == ChannelSwitch::FadeOut ? s->pending_ch : s->store.active_ch;
+                switch_channel(s, requested ^ 1u);
             }
         }
         break;
@@ -1132,11 +1808,11 @@ static void event(void *state, const resona_app_event *ev)
             const uint8_t d2 = ev->u.midi.len >= 3u ? ev->u.midi.data[2] : 0u;
             if (status == 0xC0u) {
                 // Program Change 0 -> CH A, 1 -> CH B
-                if (d1 <= 1u) switch_channel(s, d1);
+                if (d1 <= 1u && !matching(s)) switch_channel(s, d1);
             } else if (status == 0xB0u && ev->u.midi.len >= 3u) {
                 // CC #80 or #64: A/B channel switch; CC #81: Mute
                 if (d1 == 80u || d1 == 64u) {
-                    switch_channel(s, d2 >= 64u ? 1u : 0u);
+                    if (!matching(s)) switch_channel(s, d2 >= 64u ? 1u : 0u);
                 } else if (d1 == 81u && d2 >= 64u) {
                     toggle_mute(s);
                 }
@@ -1161,6 +1837,10 @@ static void event(void *state, const resona_app_event *ev)
     }
 
     case RESONA_APP_EV_TIMER: {
+        if (ev->u.timer.id == kTimerChannelSwitch && s->channel_switch != ChannelSwitch::Idle &&
+            (!P->millis || static_cast<int32_t>(P->millis() - s->switch_due) >= 0)) {
+            finish_channel_switch(s);
+        }
         if (ev->u.timer.id == kTimerPoll && s->graph_begun && !s->h_post && g_post_retry < 40u) {
             // Post が生成できなかった場合は再試行（起動直後のメモリ確保競合対策）
             ++g_post_retry;
@@ -1178,14 +1858,13 @@ static void event(void *state, const resona_app_event *ev)
                 }
                 s->dirty = true;
             }
-            // Runtime overload watch: if PARALLEL faults a NAM node, gracefully fall back to STANDBY
-            if (s->graph_ready && s->store.dual_mode == DUAL_PARALLEL) {
+            // Fall back to one routed Pre if the shared-NAM graph reports a fault.
+            if (s->graph_ready && !s->shared_pre && !s->fallback_triggered && !s->h_fader[0] &&
+                s->channel_switch == ChannelSwitch::Idle) {
                 resona_effects_status st{};
                 if (g_fx.status(&st) == 0 && st.faults > 0u) {
-                    s->store.dual_mode = DUAL_STANDBY;
                     s->fallback_triggered = true;
-                    rebuild_audio_engine(s, true);
-                    set_toast(s, "AUTO -> HOT STANDBY", 1800u);
+                    if (commit_routes(s) != RESONA_OK) s->fallback_triggered = false;
                 }
             }
         }
@@ -1201,6 +1880,11 @@ static void frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
     s->now_ms += ms;
+    if (s->channel_switch != ChannelSwitch::Idle && (!s->switch_timer_started || P->millis)) {
+        const uint32_t now = P->millis ? P->millis() : s->now_ms;
+        if (static_cast<int32_t>(now - s->switch_due) >= 0) finish_channel_switch(s);
+    }
+    advance_match(s, ms);
 
     if ((s->toast_until_ms && s->now_ms >= s->toast_until_ms && s->toast[0]) ||
         (s->clip_until_ms && s->now_ms >= s->clip_until_ms)) {
@@ -1216,7 +1900,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "1.0.0",
+    "org.nslab.liteamp-box", "LiteAmp", "1.3.4",
     sizeof(AppState), 16384u,
     init, event, frame,
 };
@@ -1227,6 +1911,3 @@ extern "C" RESONA_EXPORT const resona_app *resona_app_get(void)
 {
     return &kApp;
 }
-
-
-

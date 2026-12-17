@@ -7,6 +7,7 @@
 #include <resona/math.h>
 #include <resona/module.h>
 #include <resona/parameters.h>
+#include "active_fade.h"
 
 namespace {
 
@@ -15,6 +16,7 @@ enum Param : uint32_t {
     P_INPUT,          // -24..+12 dB
     P_BASS_MODE,      // 0 = guitar Pre-NAM EQ active, 1 = GreatBasspre full-range
     P_ACTIVE,         // 0..1 clickless channel fade
+    P_FADER,          // 0 = pre processing, 1 = transparent post-NAM fader
     P_COUNT
 };
 
@@ -23,6 +25,7 @@ const resona_param kParams[P_COUNT] = {
     {"INPUT",    -24.0f, 12.0f,  0.0f, "dB"},
     {"BASS MODE",  0.0f,  1.0f,  0.0f, ""},
     {"ACTIVE",     0.0f,  1.0f,  1.0f, ""},
+    {"FADER",      0.0f,  1.0f,  0.0f, ""},
 };
 
 struct Biquad {
@@ -74,6 +77,7 @@ struct State {
     float input_db_param;
     float input_gain_target;
     bool bass_mode;
+    bool fader_mode;
     float active_target;
 
     // Smoothed DSP state
@@ -85,7 +89,7 @@ struct State {
     float input_db_smooth;
     float pre_eq_amount;
     float pre_eq_update;
-    float active_gain;
+    ActiveFade active_fade;
 
     // Pre-NAM EQ filters
     Biquad pre_hpf;
@@ -160,6 +164,9 @@ static void apply_param(State &st, uint32_t idx, float val)
     case P_ACTIVE:
         st.active_target = (val >= 0.5f) ? 1.0f : 0.0f;
         break;
+    case P_FADER:
+        st.fader_mode = val >= 0.5f;
+        break;
     default:
         break;
     }
@@ -175,7 +182,8 @@ void reset(void *s)
     const float eq_t = st.bass_mode ? 0.0f : (st.input_db_param >= 0.0f ? st.input_db_param / 12.0f : st.input_db_param / 24.0f);
     st.pre_eq_amount = eq_t;
     st.pre_eq_update = -2.0f;
-    st.active_gain = st.active_target;
+    st.active_fade.init(st.sample_rate, st.fader_mode ? 0.0f : st.active_target);
+    if (st.fader_mode) st.active_fade.target(st.active_target);
     st.pre_hpf.identity();  st.pre_hpf.clear();
     st.pre_peak.identity(); st.pre_peak.clear();
     st.pre_lpf1.identity(); st.pre_lpf1.clear();
@@ -211,6 +219,7 @@ float get_param(const void *s, uint32_t index)
     case P_INPUT:     return st.input_db_param;
     case P_BASS_MODE: return st.bass_mode ? 1.0f : 0.0f;
     case P_ACTIVE:    return st.active_target;
+    case P_FADER:     return st.fader_mode ? 1.0f : 0.0f;
     default:          return 0.0f;
     }
 }
@@ -223,16 +232,24 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
 
     float vals[12];
     const uint32_t pending = resona_parameter_consume(&st.inbox, vals);
+    const bool was_fader = st.fader_mode;
     for (uint32_t i = 0u; i < P_COUNT; ++i) {
         if (pending & (1u << i)) {
             apply_param(st, i, vals[i]);
         }
     }
 
+    if (!was_fader && st.fader_mode) st.active_fade.init(st.sample_rate, 0.0f);
+    st.active_fade.target(st.active_target);
+
     // 非アクティブ（フェード完了後）は処理を丸ごとスキップして CPU を節約する
-    if (st.active_target <= 0.0f && st.active_gain < 0.0005f) {
-        st.active_gain = 0.0f;
+    if (st.active_fade.silent()) {
         for (uint32_t i = 0u; i < frames; ++i) out[i] = 0.0f;
+        return;
+    }
+
+    if (st.fader_mode) {
+        for (uint32_t i = 0u; i < frames; ++i) out[i] = in[i] * st.active_fade.next();
         return;
     }
 
@@ -244,7 +261,6 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
 
         st.input_gain += 0.0025f * (st.input_gain_target - st.input_gain);
         st.pre_eq_amount += 0.0025f * (pre_eq_target - st.pre_eq_amount);
-        st.active_gain += 0.0052f * (st.active_target - st.active_gain);  // ~4 ms smooth
 
         if (st.gate_target <= 0.0f) {
             st.gate_threshold = 0.0f;
@@ -265,7 +281,7 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
             st.gate_env = level;
         }
 
-        out[i] = clampf(v * st.input_gain * st.active_gain, -8.0f, 8.0f);
+        out[i] = clampf(v * st.input_gain, -8.0f, 8.0f);
     }
 
     // Apply Pre-NAM EQ across the block (matching LiteAmp::ApplyPreInputEQ)
@@ -278,24 +294,26 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
             st.pre_lpf2.clear();
             st.pre_eq_update = -2.0f;
         }
-        return;
+    } else {
+        if (st.pre_eq_update < -1.0f || resona_fabsf(st.pre_eq_amount - st.pre_eq_update) > 0.0005f) {
+            update_pre_eq_coeffs(st, st.pre_eq_amount);
+        }
+
+        for (uint32_t i = 0u; i < frames; ++i) {
+            float v = st.pre_hpf.process(out[i]);
+            v = st.pre_peak.process(v);
+            v = st.pre_lpf1.process(v);
+            out[i] = clampf(st.pre_lpf2.process(v), -8.0f, 8.0f);
+        }
     }
 
-    if (st.pre_eq_update < -1.0f || resona_fabsf(st.pre_eq_amount - st.pre_eq_update) > 0.0005f) {
-        update_pre_eq_coeffs(st, st.pre_eq_amount);
-    }
-
-    for (uint32_t i = 0u; i < frames; ++i) {
-        float v = st.pre_hpf.process(out[i]);
-        v = st.pre_peak.process(v);
-        v = st.pre_lpf1.process(v);
-        out[i] = clampf(st.pre_lpf2.process(v), -8.0f, 8.0f);
-    }
+    // Fade the final signal so filter tails cannot escape the active gain.
+    for (uint32_t i = 0u; i < frames; ++i) out[i] *= st.active_fade.next();
 }
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-pre", "LiteAmp Pre", "1.0.0",
+    "org.nslab.liteamp-pre", "LiteAmp Pre", "1.1.0",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,
