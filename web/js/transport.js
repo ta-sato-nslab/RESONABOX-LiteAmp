@@ -8,6 +8,7 @@ import {
   DEFAULT_CAB_NAMES,
 } from './liteamp-midi.js';
 import { crc32, IR_SAMPLES, TARGET_SR } from './dsp-models.js';
+import { t } from './i18n.js';
 
 export const BLE_MIDI_SERVICE = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 export const BLE_MIDI_CHAR = '7772e5db-3868-4112-a1a9-f2669d106bf3';
@@ -152,7 +153,7 @@ export class BleMidiParser {
 // ---------------------------------------------------------------------------
 export async function listWebMidiPorts() {
   if (!navigator.requestMIDIAccess) {
-    throw new Error('このブラウザは Web MIDI API に対応していません（Google Chrome / Edge を推奨）。');
+    throw new Error(t('err.webMidiUnsupported'));
   }
   const access = await navigator.requestMIDIAccess({ sysex: true });
   const inputs = [...access.inputs.values()].filter((p) => p.state !== 'disconnected');
@@ -166,7 +167,7 @@ export async function openWebMidiTransport({ inputId, outputId, onMessage, onDis
   const input = findPort(inputs, inputId);
   const output = findPort(outputs, outputId);
   if (!input || !output) {
-    throw new Error('RESONA BOX の MIDI ポートが見つかりません。USB 接続とブラウザの MIDI 許可を確認してください。');
+    throw new Error(t('err.noMidiPort'));
   }
   await Promise.all([input.open?.(), output.open?.()].filter(Boolean));
   input.onmidimessage = (ev) => onMessage?.(new Uint8Array(ev.data));
@@ -195,7 +196,7 @@ export async function openWebMidiTransport({ inputId, outputId, onMessage, onDis
 // ---------------------------------------------------------------------------
 export async function openBleMidiTransport({ onMessage, onDisconnect } = {}) {
   if (!navigator.bluetooth) {
-    throw new Error('Web Bluetooth API が利用できません。Chrome / Edge で localhost または HTTPS から開いてください。');
+    throw new Error(t('err.bleUnsupported'));
   }
   const device = await navigator.bluetooth.requestDevice({
     filters: [{ services: [BLE_MIDI_SERVICE] }],
@@ -464,7 +465,7 @@ export function openDemoTransport({ onMessage } = {}) {
 
   return {
     kind: 'demo',
-    label: 'デモモード (仮想 RESONA BOX)',
+    get label() { return t('demo.label'); },
     chunkSize: 600,
     timeoutScale: 1,
     send: async (bytes) => {

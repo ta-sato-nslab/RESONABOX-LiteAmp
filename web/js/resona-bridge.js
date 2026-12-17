@@ -1,6 +1,7 @@
 // ResonaBridge ES Module 版 (F0 7D 4E 43 管理プロトコル)
 // USB MIDI / BLE-MIDI 両方の上で NAM / IR スロット取得・アップロード・読み出しを行う。
 import { crc32 } from './dsp-models.js';
+import { t } from './i18n.js';
 
 const HEAD = [0xf0, 0x7d, 0x4e, 0x43];
 const MAX_PAYLOAD = 768;
@@ -208,7 +209,7 @@ export class ResonaBridgeClient {
     const bank = kind === 10 ? 'EAD' : kind === 11 ? 'NAM' : 'IR';
     const want = `${bank} ${String(slot).padStart(2, '0')}`;
     const file = (await this.poolFiles()).find((f) => f.kind === kind && f.name === want);
-    if (!file) throw new Error(`Slot ${slot + 1} (${want}) は空です。`);
+    if (!file) throw new Error(t('err.slotEmpty', { slot: slot + 1, want }));
     const parts = [];
     let have = 0;
     for (let guard = 0; guard < 2000; guard++) {
@@ -224,8 +225,8 @@ export class ResonaBridgeClient {
   }
 
   async uploadModel(kind, slot, name, bytes, onProgress) {
-    if (slot < 0 || slot >= 30) throw new Error('スロットは 1〜30 で指定してください。');
-    if (!bytes.length || bytes.length > MODEL_CAPACITY[kind]) throw new Error('モデル容量が上限を超えています。');
+    if (slot < 0 || slot >= 30) throw new Error(t('err.slotRange'));
+    if (!bytes.length || bytes.length > MODEL_CAPACITY[kind]) throw new Error(t('err.modelTooLarge'));
     const field = new Uint8Array(24);
     field.set(utf8(name).subarray(0, 23));
     const crc = crc32(bytes);

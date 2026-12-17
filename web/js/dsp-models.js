@@ -1,4 +1,5 @@
 // LiteAmp NAM (A2-Lite -> NA2L) 変換、IR デコード／リサンプル／トリム、ブラウザ内ゲインマッチ & FFT
+import { t } from './i18n.js';
 
 const KERNELS = [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6];
 const DILATIONS = [1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239];
@@ -36,7 +37,7 @@ function arrEq(a, b) {
 function validateA2LiteModel(model) {
   const config = model?.config;
   if (!config || config.head != null || config.condition_dsp != null || !Array.isArray(config.layers) || config.layers.length !== 1) {
-    throw new Error('A2-Lite (1レイヤー WaveNet) 以外のトポロジーには対応していません。');
+    throw new Error(t('err.namNotA2Lite'));
   }
   const layer = config.layers[0];
   if (
@@ -53,20 +54,20 @@ function validateA2LiteModel(model) {
     layer.groups_input_mixin !== 1 ||
     !layer.layer1x1 || layer.layer1x1.active !== true || layer.layer1x1.groups !== 1
   ) {
-    throw new Error('RESONA BOX 非互換の A2-Lite レイヤー構造です（A2-Lite 3ch/1871重みが必要です）。');
+    throw new Error(t('err.namLayerStruct'));
   }
   if (
     !Array.isArray(layer.activation) || layer.activation.length !== KERNELS.length ||
     layer.activation.some((a) => a?.type !== 'LeakyReLU' || Math.abs((a?.negative_slope ?? 0) - 0.01) > 1e-6) ||
     layer.head1x1?.active || layer.slimmable != null
   ) {
-    throw new Error('サポート外の活性化関数またはレイヤー拡張が含まれています。');
+    throw new Error(t('err.namUnsupportedExt'));
   }
   if (!Array.isArray(model.weights) || model.weights.length !== EXPECTED_WEIGHTS) {
-    throw new Error(`重み数が一致しません（期待: ${EXPECTED_WEIGHTS}, 実際: ${model.weights?.length ?? 0}）。`);
+    throw new Error(t('err.namWeightCount', { expected: EXPECTED_WEIGHTS, actual: model.weights?.length ?? 0 }));
   }
   for (let i = 0; i < EXPECTED_WEIGHTS; i++) {
-    if (!Number.isFinite(model.weights[i])) throw new Error('非数 (NaN/Inf) の重みが含まれています。');
+    if (!Number.isFinite(model.weights[i])) throw new Error(t('err.namNanWeight'));
   }
 }
 
@@ -86,11 +87,11 @@ export function parseNamToNa2l(arrayBuffer, fileName = '') {
     const wbytes = dv.getUint32(16, true);
     const expectedCrc = dv.getUint32(20, true);
     if (ver !== 1 || hdrSize !== 32 || sr !== TARGET_SR || count !== EXPECTED_WEIGHTS || wbytes !== EXPECTED_WEIGHTS * 4) {
-      throw new Error(`NA2L ヘッダ仕様が不一致です (sr=${sr}, weights=${count})。`);
+      throw new Error(t('err.na2lHeader', { sr, count }));
     }
-    if (bytes.length < 32 + wbytes) throw new Error('NA2L ファイルが途中で切れています。');
+    if (bytes.length < 32 + wbytes) throw new Error(t('err.na2lTruncated'));
     const body = bytes.subarray(32, 32 + wbytes);
-    if (crc32(body) !== expectedCrc) throw new Error('NA2L の CRC32 が一致しません。');
+    if (crc32(body) !== expectedCrc) throw new Error(t('err.na2lCrc'));
     return {
       bytes: bytes.slice(0, 32 + wbytes),
       meta: { format: 'NA2L', sampleRate: sr, weights: count, sizeBytes: 32 + wbytes, name: fileName.replace(/\.na2l$/i, '') },
@@ -103,10 +104,10 @@ export function parseNamToNa2l(arrayBuffer, fileName = '') {
   try {
     doc = JSON.parse(text);
   } catch {
-    throw new Error('有効な .nam (JSON) または .na2l ファイルではありません。');
+    throw new Error(t('err.namInvalidFile'));
   }
   if (doc.sample_rate && doc.sample_rate !== TARGET_SR) {
-    throw new Error(`サンプルレート ${doc.sample_rate} Hz は非対応です（48000 Hz が必要）。`);
+    throw new Error(t('err.namSampleRate', { sr: doc.sample_rate }));
   }
 
   let liteModel = null;
@@ -116,7 +117,7 @@ export function parseNamToNa2l(arrayBuffer, fileName = '') {
       .map((e) => e?.model)
       .filter((m) => m?.architecture === 'WaveNet' && Array.isArray(m.weights) && m.weights.length === EXPECTED_WEIGHTS);
     if (cands.length !== 1) {
-      throw new Error('SlimmableContainer 内に 1871 重みの A2-Lite サブモデルが見つかりません。');
+      throw new Error(t('err.namNoSubmodel'));
     }
     liteModel = cands[0];
     sourceKind = 'SlimmableContainer (A2-Lite + Full)';
@@ -124,7 +125,7 @@ export function parseNamToNa2l(arrayBuffer, fileName = '') {
     liteModel = doc;
     sourceKind = 'WaveNet A2-Lite';
   } else {
-    throw new Error(`非対応の NAM アーキテクチャです: ${doc.architecture}`);
+    throw new Error(t('err.namArch', { arch: doc.architecture }));
   }
 
   validateA2LiteModel(liteModel);
@@ -166,7 +167,7 @@ export function decodeWavFallback(arrayBuffer) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
   if (bytes.length < 44 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') {
-    throw new Error('有効な WAV ファイルではありません。');
+    throw new Error(t('err.wavInvalid'));
   }
   let fmt = null;
   let dataOff = -1;
@@ -190,7 +191,7 @@ export function decodeWavFallback(arrayBuffer) {
     }
     pos = body + sz + (sz & 1);
   }
-  if (!fmt || dataOff < 0) throw new Error('WAV チャンク (fmt/data) が見つかりません。');
+  if (!fmt || dataOff < 0) throw new Error(t('err.wavNoChunks'));
   const step = fmt.channels * (fmt.bitsPerSample >> 3);
   const frames = Math.floor(dataLen / step);
   const mono = new Float32Array(frames);
@@ -207,7 +208,7 @@ export function decodeWavFallback(arrayBuffer) {
     } else if (fmt.format === 1 && fmt.bitsPerSample === 32) {
       mono[i] = dv.getInt32(base, true) / 2147483648.0;
     } else {
-      throw new Error(`未対応の WAV フォーマットです (tag=${fmt.format}, ${fmt.bitsPerSample}bit)。`);
+      throw new Error(t('err.wavFormat', { tag: fmt.format, bits: fmt.bitsPerSample }));
     }
   }
   return { samples: mono, sampleRate: fmt.sampleRate, channels: fmt.channels };

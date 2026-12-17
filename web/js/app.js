@@ -1,6 +1,6 @@
 // LiteAmp Utility UI ロジック (USB MIDI / Chrome BLE-MIDI / Demo 対応)
 import {
-  DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC, MATCH_PHASES,
+  DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC,
   outputNormToDb, dbToOutputNorm, encodeExactParam, encodeGetState, encodeSetSlotMap,
   encodeSetGlobalEq, encodeRescanModels, encodeGetPresets, encodeSavePresetNamed,
   encodeLoadPreset, encodeDeletePreset, encodeCC, decodeLiteAmpSysEx,
@@ -13,12 +13,13 @@ import { ResonaBridgeClient, ModelKind } from './resona-bridge.js';
 import {
   listWebMidiPorts, openWebMidiTransport, openBleMidiTransport, openDemoTransport,
 } from './transport.js';
+import { getLang, setLang, t, applyStaticI18n } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // 標準 Rock 参考値 (48kHz 1024サンプル実測値)
-const DEFAULT_ROCK_REF = { name: 'Rock (標準基準)', energy: 4.72243 };
+const DEFAULT_ROCK_REF = { energy: 4.72243 };
 
 const app = {
   transport: null,
@@ -47,11 +48,13 @@ const app = {
   namSlots: new Array(30).fill(null).map((_, i) => ({ slot: i, used: false, name: '', bytes: 0 })),
   irSlots: new Array(30).fill(null).map((_, i) => ({ slot: i, used: false, name: '', bytes: 0 })),
   stagedNam: null,
+  namError: null,
   stagedIrRawBuf: null,
   stagedIrProc: null,
   stagedIrMatched: null,
   refIrSamples: null,
-  refIrLabel: DEFAULT_ROCK_REF.name,
+  refIrMeta: { kind: 'rock' },
+  lastMatchRender: null,
   logLines: [],
   sendTimers: new Map(),
   matchCtx: null,
@@ -98,7 +101,7 @@ async function refreshUsbPorts() {
     const fill = (sel, list) => {
       sel.innerHTML = '';
       if (!list.length) {
-        sel.add(new Option('(ポート無し)', ''));
+        sel.add(new Option(t('status.noPort'), ''));
         return;
       }
       list.forEach((p) => sel.add(new Option(p.name, p.id)));
@@ -108,7 +111,17 @@ async function refreshUsbPorts() {
     fill($('midiInSelect'), inputs);
     fill($('midiOutSelect'), outputs);
   } catch (e) {
-    $('connText').textContent = e.message;
+    if (!app.transport) $('connText').textContent = e.message;
+  }
+}
+
+function updateConnStatus() {
+  if (app.transport) {
+    $('connDot').classList.add('on');
+    $('connText').textContent = t('status.connected', { label: app.transport.label });
+  } else {
+    $('connDot').classList.remove('on');
+    $('connText').textContent = t('status.disconnected');
   }
 }
 
@@ -145,9 +158,8 @@ async function attachTransport(transport) {
     chunkSize: transport.chunkSize,
     timeoutScale: transport.timeoutScale,
   });
-  $('connDot').classList.add('on');
-  $('connText').textContent = `${transport.label} 接続中`;
   $('btnDisconnect').classList.remove('hidden');
+  updateConnStatus();
 
   try {
     app.deviceInfo = await app.bridge.identify();
@@ -170,8 +182,7 @@ function disconnectDevice() {
   app.bridge = null;
   app.transport = null;
   app.deviceInfo = null;
-  $('connDot').classList.remove('on');
-  $('connText').textContent = '未接続';
+  updateConnStatus();
   $('appBadge').classList.add('hidden');
   $('btnDisconnect').classList.add('hidden');
 }
@@ -312,11 +323,11 @@ function buildGlobalTab() {
     { key: 'inputGain', exactId: 29, type: 'range', min: -20, max: 20, label: 'Input Gain', fmt: (v) => `${v > 0 ? '+' : ''}${v} dB` },
     { key: 'loopback', exactId: 30, type: 'bool', label: 'USB Loopback' },
     { key: 'usbVolume', exactId: 31, type: 'range', min: 0, max: 100, label: 'USB Audio Volume', fmt: (v) => `${v}%` },
-    { key: 'btEnable', exactId: 32, type: 'bool', label: 'Bluetooth 有効' },
+    { key: 'btEnable', exactId: 32, type: 'bool', label: t('global.btEnable') },
     { key: 'btVolume', exactId: 33, type: 'range', min: 0, max: 100, label: 'Bluetooth Volume', fmt: (v) => `${v}%` },
-    { key: 'midiChannel', exactId: 34, type: 'select', label: '受信 MIDI チャンネル',
-      opts: [{ v: 0, t: 'OMNI (全チャンネル)' }, ...Array.from({ length: 16 }, (_, i) => ({ v: i + 1, t: `CH ${i + 1}` }))] },
-    { key: 'blockFrames', exactId: 35, type: 'select', label: 'レイテンシ (Block Frames)',
+    { key: 'midiChannel', exactId: 34, type: 'select', label: t('global.midiChannel'),
+      opts: [{ v: 0, t: t('global.omni') }, ...Array.from({ length: 16 }, (_, i) => ({ v: i + 1, t: `CH ${i + 1}` }))] },
+    { key: 'blockFrames', exactId: 35, type: 'select', label: t('global.blockFrames'),
       opts: [{ v: 64, t: '64 (~3.8 ms)' }, { v: 128, t: '128 (~6.5 ms)' }, { v: 256, t: '256 (~11.8 ms)' }] },
   ];
   specs.forEach((sp) => {
@@ -407,6 +418,11 @@ function setMatchStatus(text, isWarn = false) {
   box.textContent = text;
 }
 
+function setMatchStatusFn(renderFn, isWarn = false) {
+  app.lastMatchRender = () => setMatchStatus(renderFn(), isWarn);
+  app.lastMatchRender();
+}
+
 async function refreshAudioInputs() {
   const sel = $('audioInSelect');
   if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
@@ -415,14 +431,14 @@ async function refreshAudioInputs() {
     const ins = devs.filter((d) => d.kind === 'audioinput');
     sel.innerHTML = '';
     if (!ins.length) {
-      sel.add(new Option('(入力デバイスなし)', ''));
+      sel.add(new Option(t('match.noAudioIn'), ''));
       return;
     }
-    ins.forEach((d, idx) => sel.add(new Option(d.label || `オーディオ入力 ${idx + 1}`, d.deviceId)));
+    ins.forEach((d, idx) => sel.add(new Option(d.label || t('match.audioInDefault', { idx: idx + 1 }), d.deviceId)));
     const hit = ins.find((d) => /resona\s*box/i.test(d.label));
     if (hit) sel.value = hit.deviceId;
   } catch {
-    sel.innerHTML = '<option value="">(取得失敗)</option>';
+    sel.innerHTML = `<option value="">${t('match.audioInFail')}</option>`;
   }
 }
 
@@ -437,7 +453,7 @@ function stopMatchAudioCapture() {
 
 async function runGainMatch(targetCh) {
   if (!app.transport) {
-    alert('先に RESONA BOX へ接続してください。');
+    alert(t('match.connectFirst'));
     return;
   }
   stopMatchAudioCapture();
@@ -488,14 +504,14 @@ async function runGainMatch(targetCh) {
         mc.samples[ch] += buf.length;
       }, 45);
     } catch (e) {
-      addLog('WARN', [], `USB Audio 取得不可のため本体トリムのみで実行: ${e.message}`);
+      addLog('WARN', [], `USB Audio fallback: ${e.message}`);
     }
   }
 
   app.matchCtx = mc;
-  const label = targetCh === 1 ? 'A基準 → BのOutput調整' : 'B基準 → AのOutput調整';
-  setMatchStatus(`開始 (${label}): 本体の案内どおりに CH A → CH B を演奏してください...`, false);
-  await sendMidi(encodeCC(CC.GAIN_MATCH, targetCh === 1 ? 64 : 127, app.state.global.midiChannel), `MATCH START (${label})`);
+  const dirKey = targetCh === 1 ? 'match.dirLabelB' : 'match.dirLabelA';
+  setMatchStatusFn(() => t('match.started', { label: t(dirKey) }), false);
+  await sendMidi(encodeCC(CC.GAIN_MATCH, targetCh === 1 ? 64 : 127, app.state.global.midiChannel), `MATCH START (${t(dirKey)})`);
 }
 
 async function onMatchPhaseUpdate(prevPhase, snap) {
@@ -506,7 +522,7 @@ async function onMatchPhaseUpdate(prevPhase, snap) {
 
   if (ph >= 1 && ph <= 4) {
     $('gainMatchPanel')?.classList.remove('hidden');
-    setMatchStatus(`[${targetLabel} 調整 / ${refLabel} 基準] ${MATCH_PHASES[ph]}`, false);
+    setMatchStatusFn(() => t('match.statusRunning', { target: targetLabel, ref: refLabel, phase: t(`match.phase.${ph}`) }), false);
     return;
   }
 
@@ -525,23 +541,27 @@ async function onMatchPhaseUpdate(prevPhase, snap) {
         const nextNorm = dbToOutputNorm(curDb + adjDb);
         const nextDb = outputNormToDb(nextNorm);
 
-        await sendMidi(encodeCC(CC.GAIN_MATCH, 1, app.state.global.midiChannel), 'MATCH CLEAR (OUTPUT値へ統合)');
+        await sendMidi(encodeCC(CC.GAIN_MATCH, 1, app.state.global.midiChannel), 'MATCH CLEAR (applied to OUTPUT)');
         await sendMidi(encodeExactParam(target * 6 + 3, nextNorm), `OUTPUT ${targetLabel} -> ${nextDb.toFixed(1)}dB (norm=${nextNorm})`);
         snap.ch[target].outNorm = nextNorm;
-        setMatchStatus(
-          `完了: ${targetLabel} の OUTPUT 設定値を ${curDb.toFixed(1)} dB → ${nextDb.toFixed(1)} dB (補正 ${adjDb >= 0 ? '+' : ''}${adjDb.toFixed(2)} dB) に調整しました。「本体へ保存」で永続化できます。`,
-          false
-        );
+        const p = {
+          target: targetLabel,
+          curDb: curDb.toFixed(1),
+          nextDb: nextDb.toFixed(1),
+          sign: adjDb >= 0 ? '+' : '',
+          adjDb: adjDb.toFixed(2),
+        };
+        setMatchStatusFn(() => t('match.doneUsb', p), false);
         return;
       }
-      setMatchStatus(`USB入力が無音だったため、本体内部トリム補正のみで完了しました（${targetLabel} を ${refLabel} に調整）。`, true);
+      setMatchStatusFn(() => t('match.doneUsbSilent', { target: targetLabel, ref: refLabel }), true);
       return;
     }
     stopMatchAudioCapture();
-    setMatchStatus(`完了: 本体側で ${targetLabel} を ${refLabel} 基準に合わせて調整しました（OUTPUT 設定値自体を変えるには USB オーディオ併用を有効にしてください）。`, false);
+    setMatchStatusFn(() => t('match.doneBoxOnly', { target: targetLabel, ref: refLabel }), false);
   } else if (ph === 6 && prevPhase !== 6) {
     stopMatchAudioCapture();
-    setMatchStatus('計測に失敗またはキャンセルされました（入力信号または出力レベルを確認してください）。', true);
+    setMatchStatusFn(() => t('match.failed'), true);
   }
 }
 
@@ -747,15 +767,17 @@ function renderModelsTab() {
   const maxFrames = isNam ? 7 : 3;
   list.forEach((row) => {
     const tr = document.createElement('tr');
-    const nameStr = row.used ? (row.name || '(無名)') : '(空き)';
+    const nameStr = row.used ? (row.name || t('models.unnamed')) : t('models.empty');
     const sizeStr = row.used ? `${row.bytes} B` : '-';
     const tdAct = document.createElement('td');
 
     if (row.used) {
       const sel = document.createElement('select');
       sel.className = 'sel tiny';
-      sel.add(new Option('枠へ割当...', '-1'));
-      for (let f = 0; f < maxFrames; f++) sel.add(new Option(`${isNam ? 'AMP' : 'CAB'}枠 ${f + 1}`, String(f)));
+      sel.add(new Option(t('models.assignPlaceholder'), '-1'));
+      for (let f = 0; f < maxFrames; f++) {
+        sel.add(new Option(t('models.assignSlot', { kind: isNam ? 'AMP' : 'CAB', num: f + 1 }), String(f)));
+      }
       sel.onchange = () => {
         const f = Number(sel.value);
         if (f >= 0) {
@@ -768,7 +790,7 @@ function renderModelsTab() {
       if (!isNam) {
         const btnRef = document.createElement('button');
         btnRef.className = 'btn tiny ghost';
-        btnRef.textContent = '基準に';
+        btnRef.textContent = t('models.useAsRef');
         btnRef.onclick = () => loadIrFromDeviceSlot(row.slot, true);
         tdAct.appendChild(btnRef);
 
@@ -811,19 +833,43 @@ function renderGlobalTab() {
 // ---------------------------------------------------------------------------
 // NAM / IR 変換 & ブラウザゲインマッチ
 // ---------------------------------------------------------------------------
+function getRefIrLabel() {
+  const m = app.refIrMeta || { kind: 'rock' };
+  if (m.kind === 'slot') return t('models.refSlotName', { slot: m.slot, name: m.name });
+  if (m.kind === 'local') return t('models.refLocalName', { name: m.name });
+  return t('models.refRockName');
+}
+
+function renderStagedNamInfo() {
+  const box = $('namInfoBox');
+  if (!box) return;
+  if (app.stagedNam) {
+    const res = app.stagedNam;
+    box.classList.remove('hidden');
+    box.innerHTML = t('models.namInfo', {
+      format: res.meta.format,
+      weights: res.meta.weights,
+      size: res.bytes.length,
+    });
+  } else if (app.namError) {
+    box.classList.remove('hidden');
+    box.textContent = t('models.errorPrefix', { msg: app.namError });
+  }
+}
+
 function handleNamFile(file) {
   if (!file) return;
   file.arrayBuffer().then((buf) => {
     const res = parseNamToNa2l(buf, file.name);
     app.stagedNam = res;
-    $('namInfoBox').classList.remove('hidden');
-    $('namInfoBox').innerHTML = `<strong>${res.meta.format}</strong> · 48 kHz · ${res.meta.weights} 重み · <strong>${res.bytes.length} B</strong>`;
+    app.namError = null;
+    renderStagedNamInfo();
     $('namNameInput').value = (res.meta.name || file.name.replace(/\.(nam|na2l)$/i, '')).slice(0, 23);
     $('btnUploadNam').disabled = !app.bridge;
   }).catch((e) => {
     app.stagedNam = null;
-    $('namInfoBox').classList.remove('hidden');
-    $('namInfoBox').textContent = `エラー: ${e.message}`;
+    app.namError = e.message;
+    renderStagedNamInfo();
     $('btnUploadNam').disabled = true;
   });
 }
@@ -858,11 +904,17 @@ function recalcIrGainMatch() {
   const st = $('irMatchStats');
   st.classList.remove('hidden');
   st.classList.toggle('warn', res.clipped);
-  st.innerHTML =
-    `変換: ${app.stagedIrProc.origRate}Hz → 48kHz (先頭トリム ${app.stagedIrProc.trimmedSamples} smp) | ` +
-    `基準: ${app.refIrLabel} | 計算マッチ: <strong>${res.matchDb >= 0 ? '+' : ''}${res.matchDb.toFixed(2)} dB</strong> → ` +
-    `適用: <strong>${res.appliedDb >= 0 ? '+' : ''}${res.appliedDb.toFixed(2)} dB</strong> | ` +
-    `補正後Peak: <strong>${res.afterPeak.toFixed(3)}</strong> ${res.clipped ? '⚠ 0dBFS超過!' : '(OK)'}`;
+  st.innerHTML = t('models.irStats', {
+    origRate: app.stagedIrProc.origRate,
+    trimmed: app.stagedIrProc.trimmedSamples,
+    ref: getRefIrLabel(),
+    mSign: res.matchDb >= 0 ? '+' : '',
+    matchDb: res.matchDb.toFixed(2),
+    aSign: res.appliedDb >= 0 ? '+' : '',
+    appliedDb: res.appliedDb.toFixed(2),
+    peak: res.afterPeak.toFixed(3),
+    clipNote: res.clipped ? t('models.clipWarn') : '(OK)',
+  });
 
   drawIrCanvas();
   $('btnDownloadIrWav').disabled = false;
@@ -925,7 +977,7 @@ async function loadIrFromDeviceSlot(slot, switchToSlotMode = false) {
     const raw = await app.bridge.readModel(ModelKind.IR, slot);
     app.refIrSamples = decodeBinToIr(raw);
     const name = app.irSlots[slot]?.name || `Slot ${slot + 1}`;
-    app.refIrLabel = `実機 Slot ${slot + 1} (${name})`;
+    app.refIrMeta = { kind: 'slot', slot: slot + 1, name };
     if (switchToSlotMode) {
       $('irRefSource').value = 'device_slot';
       $('irRefSlotSelect').value = String(slot);
@@ -934,7 +986,7 @@ async function loadIrFromDeviceSlot(slot, switchToSlotMode = false) {
     }
     recalcIrGainMatch();
   } catch (e) {
-    alert(`基準 IR の読込に失敗: ${e.message}`);
+    alert(t('models.refLoadFail', { msg: e.message }));
   }
 }
 
@@ -1003,7 +1055,7 @@ function wireEvents() {
   };
   $('btnPresetDelete').onclick = () => {
     const label = `P${String(app.selectedPreset + 1).padStart(2, '0')}`;
-    if (!confirm(`プリセット ${label} を削除（空スロットに戻す）しますか？`)) return;
+    if (!confirm(t('preset.confirmDelete', { label }))) return;
     sendMidi(encodeDeletePreset(app.selectedPreset), `DELETE_PRESET ${label}`);
   };
   $('btnPresetExport').onclick = () => {
@@ -1030,7 +1082,7 @@ function wireEvents() {
     if (!f) return;
     try {
       const obj = JSON.parse(await f.text());
-      if (!Array.isArray(obj.ch) || obj.ch.length < 2) throw new Error('ch[2] が見つかりません');
+      if (!Array.isArray(obj.ch) || obj.ch.length < 2) throw new Error(t('preset.importErrNoCh'));
       const sanitizeCh = (src, fallback) => ({
         amp: clamp(Math.round(Number(src?.amp ?? fallback.amp)), 0, 6),
         gateTenths: clamp(Math.round(Number(src?.gateTenths ?? fallback.gateTenths)), 0, 800),
@@ -1059,7 +1111,7 @@ function wireEvents() {
       await sendMidi(encodeExactParam(13, activeCh));
       await sendMidi(encodeSavePresetNamed(app.selectedPreset, cleanName), `IMPORT_PRESET P${String(app.selectedPreset + 1).padStart(2, '0')}`);
     } catch (err) {
-      alert(`JSON プリセット読込失敗: ${err.message}`);
+      alert(t('preset.importFail', { msg: err.message }));
     }
   };
 
@@ -1084,7 +1136,7 @@ function wireEvents() {
   };
   $('btnMatchClear').onclick = () => {
     stopMatchAudioCapture();
-    setMatchStatus('本体 Gain Match トリムを解除しました。', false);
+    setMatchStatusFn(() => t('match.cleared'), false);
     sendMidi(encodeCC(CC.GAIN_MATCH, 1), 'MATCH CLEAR');
   };
 
@@ -1124,9 +1176,9 @@ function wireEvents() {
       if (assign >= 0) await sendMidi(encodeSetSlotMap(0, assign, slot), `ASSIGN AMP[${assign}]=${slot}`);
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
-      alert(`Slot ${slot + 1} (${name}) への NAM 書き込みが完了しました。`);
+      alert(t('models.namUploadOk', { slot: slot + 1, name }));
     } catch (e) {
-      alert(`NAM アップロード失敗: ${e.message}`);
+      alert(t('models.namUploadFail', { msg: e.message }));
     } finally {
       prog.classList.add('hidden');
     }
@@ -1142,7 +1194,7 @@ function wireEvents() {
     $('irRefLocalRow').classList.toggle('hidden', v !== 'local_wav');
     if (v === 'preset_rock') {
       app.refIrSamples = null;
-      app.refIrLabel = DEFAULT_ROCK_REF.name;
+      app.refIrMeta = { kind: 'rock' };
       recalcIrGainMatch();
     }
   };
@@ -1152,7 +1204,7 @@ function wireEvents() {
     if (!f) return;
     const res = await decodeAndProcessIr(await f.arrayBuffer(), { autoTrim: true });
     app.refIrSamples = res.samples;
-    app.refIrLabel = `ローカル (${f.name})`;
+    app.refIrMeta = { kind: 'local', name: f.name };
     recalcIrGainMatch();
   };
 
@@ -1175,9 +1227,9 @@ function wireEvents() {
       if (assign >= 0) await sendMidi(encodeSetSlotMap(1, assign, slot), `ASSIGN CAB[${assign}]=${slot}`);
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
-      alert(`Slot ${slot + 1} (${name}) への IR 書き込みが完了しました。`);
+      alert(t('models.irUploadOk', { slot: slot + 1, name }));
     } catch (e) {
-      alert(`IR アップロード失敗: ${e.message}`);
+      alert(t('models.irUploadFail', { msg: e.message }));
     } finally {
       prog.classList.add('hidden');
     }
@@ -1195,12 +1247,29 @@ function wireEvents() {
     $('midiLog').textContent = '';
     $('logCount').textContent = '(0)';
   };
+  $('btnLangJa').onclick = () => applyLanguage('ja');
+  $('btnLangEn').onclick = () => applyLanguage('en');
+}
+
+function applyLanguage(lang = getLang()) {
+  const cur = setLang(lang);
+  $('btnLangJa')?.classList.toggle('active', cur === 'ja');
+  $('btnLangEn')?.classList.toggle('active', cur === 'en');
+  applyStaticI18n();
+  buildGlobalTab();
+  renderAll();
+  updateConnStatus();
+  if (app.lastMatchRender) app.lastMatchRender();
+  if (app.stagedNam || app.namError) renderStagedNamInfo();
+  if (app.stagedIrProc) recalcIrGainMatch();
+  if (!$('gainMatchPanel')?.classList.contains('hidden')) refreshAudioInputs();
+  if (!app.transport) refreshUsbPorts();
 }
 
 // 初期化
 buildStaticControls();
 wireEvents();
-renderAll();
+applyLanguage(getLang());
 refreshUsbPorts();
 if (new URLSearchParams(location.search).get('demo') === '1') {
   attachTransport(openDemoTransport({ onMessage: handleIncomingMidi }));

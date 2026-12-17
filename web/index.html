@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- ヘッダバー -->
+    <!-- Header Bar -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo">LITEAMP</div>
@@ -17,21 +17,25 @@
       </div>
 
       <div class="conn-controls">
-        <select id="midiInSelect" class="sel small" title="USB MIDI 入力ポート"></select>
-        <select id="midiOutSelect" class="sel small" title="USB MIDI 出力ポート"></select>
-        <button id="btnRefreshPorts" class="btn ghost" title="MIDIポート再検索">↻</button>
-        <button id="btnConnUsb" class="btn primary">USB MIDI 接続</button>
-        <button id="btnConnBle" class="btn ble">Bluetooth MIDI (Chrome)</button>
-        <button id="btnConnDemo" class="btn ghost">デモ起動</button>
-        <button id="btnDisconnect" class="btn danger hidden">切断</button>
+        <select id="midiInSelect" class="sel small" data-i18n-title="title.midiIn" title="USB MIDI 入力ポート"></select>
+        <select id="midiOutSelect" class="sel small" data-i18n-title="title.midiOut" title="USB MIDI 出力ポート"></select>
+        <button id="btnRefreshPorts" class="btn ghost" data-i18n-title="title.refreshPorts" title="MIDIポート再検索">↻</button>
+        <button id="btnConnUsb" class="btn primary" data-i18n="btn.connUsb">USB MIDI 接続</button>
+        <button id="btnConnBle" class="btn ble" data-i18n="btn.connBle">Bluetooth MIDI (Chrome)</button>
+        <button id="btnConnDemo" class="btn ghost" data-i18n="btn.connDemo">デモ起動</button>
+        <button id="btnDisconnect" class="btn danger hidden" data-i18n="btn.disconnect">切断</button>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="btnLangJa" class="btn tiny" type="button" data-lang="ja">日本語</button>
+          <button id="btnLangEn" class="btn tiny" type="button" data-lang="en">EN</button>
+        </div>
       </div>
     </header>
 
-    <!-- ステータスバー -->
+    <!-- Status Bar -->
     <section class="statusbar">
       <div class="status-left">
         <span id="connDot" class="dot"></span>
-        <span id="connText">未接続（USB MIDI / Chrome Bluetooth MIDI / デモから選択）</span>
+        <span id="connText" data-i18n="status.disconnected">未接続（USB MIDI / Chrome Bluetooth MIDI / デモから選択）</span>
         <span id="appBadge" class="badge hidden"></span>
       </div>
       <div class="status-right">
@@ -40,30 +44,30 @@
         <span id="cpuBadge" class="badge">CPU --%</span>
         <span id="latBadge" class="badge">64f</span>
         <button id="btnQuickMute" class="btn pill">MUTE</button>
-        <button id="btnQuickSave" class="btn pill accent">本体へ保存</button>
+        <button id="btnQuickSave" class="btn pill accent" data-i18n="btn.quickSave">本体へ保存</button>
       </div>
     </section>
 
-    <!-- タブ -->
+    <!-- Tabs -->
     <nav class="tabs">
-      <button class="tab active" data-tab="tone">TONE 編集</button>
-      <button class="tab" data-tab="eq">4-BAND EQ</button>
-      <button class="tab" data-tab="models">NAM / IR 入れ替え &amp; ゲインマッチ</button>
-      <button class="tab" data-tab="global">グローバル設定 &amp; 5-Band EQ</button>
+      <button class="tab active" data-tab="tone" data-i18n="tab.tone">TONE 編集</button>
+      <button class="tab" data-tab="eq" data-i18n="tab.eq">4-BAND EQ</button>
+      <button class="tab" data-tab="models" data-i18n="tab.models">NAM / IR 入れ替え &amp; ゲインマッチ</button>
+      <button class="tab" data-tab="global" data-i18n="tab.global">グローバル設定 &amp; 5-Band EQ</button>
     </nav>
 
-    <!-- 1. TONE タブ -->
+    <!-- 1. TONE Tab -->
     <main id="tab-tone" class="tab-panel active">
       <div class="preset-bar">
-        <span class="lbl">PRESETS (2CH + CAB / EQ共通)</span>
-        <select id="presetSelect" class="sel small preset-select" title="プリセットスロット (P01..P16)"></select>
-        <input id="presetNameInput" class="inp small preset-name" maxlength="12" placeholder="プリセット名 (ASCII 12文字)">
+        <span class="lbl" data-i18n="preset.barLabel">PRESETS (2CH + CAB / EQ共通)</span>
+        <select id="presetSelect" class="sel small preset-select" data-i18n-title="preset.selectTitle" title="プリセットスロット (P01..P16)"></select>
+        <input id="presetNameInput" class="inp small preset-name" maxlength="12" data-i18n-placeholder="preset.namePlaceholder" placeholder="プリセット名 (ASCII 12文字)">
         <div class="action-group">
-          <button id="btnPresetLoad" class="btn tiny primary">呼出</button>
-          <button id="btnPresetSave" class="btn tiny accent">保存</button>
-          <button id="btnPresetDelete" class="btn tiny danger">削除</button>
-          <button id="btnPresetExport" class="btn tiny ghost">JSON出力</button>
-          <button id="btnPresetImport" class="btn tiny ghost">JSON読込</button>
+          <button id="btnPresetLoad" class="btn tiny primary" data-i18n="preset.load">呼出</button>
+          <button id="btnPresetSave" class="btn tiny accent" data-i18n="preset.save">保存</button>
+          <button id="btnPresetDelete" class="btn tiny danger" data-i18n="preset.delete">削除</button>
+          <button id="btnPresetExport" class="btn tiny ghost" data-i18n="preset.export">JSON出力</button>
+          <button id="btnPresetImport" class="btn tiny ghost" data-i18n="preset.import">JSON読込</button>
           <input type="file" id="presetImportFile" accept=".json,application/json" class="hidden">
         </div>
       </div>
@@ -74,38 +78,38 @@
           <button id="btnSelectChB" class="ab-btn">CH B</button>
         </div>
         <div class="cab-shared card-inline">
-          <span class="lbl">SHARED CAB (A/B共通)</span>
+          <span class="lbl" data-i18n="tone.sharedCab">SHARED CAB (A/B共通)</span>
           <div id="cabButtons" class="seg-group"></div>
         </div>
         <div class="action-group">
-          <button id="btnCopyAtoB" class="btn ghost">A → B コピー</button>
-          <button id="btnCopyBtoA" class="btn ghost">B → A コピー</button>
-          <button id="btnToggleMatchPanel" class="btn ghost">Auto Gain Match ▾</button>
+          <button id="btnCopyAtoB" class="btn ghost" data-i18n="tone.copyAB">A → B コピー</button>
+          <button id="btnCopyBtoA" class="btn ghost" data-i18n="tone.copyBA">B → A コピー</button>
+          <button id="btnToggleMatchPanel" class="btn ghost" data-i18n="tone.matchToggle">Auto Gain Match ▾</button>
         </div>
       </div>
 
-      <!-- Auto Gain Match 2通り確認パネル -->
+      <!-- Auto Gain Match Panel -->
       <section id="gainMatchPanel" class="card match-panel hidden">
         <div class="card-head">
-          <h3>AUTO GAIN MATCH（基準チャンネルを選んで本体処理を連動実行）</h3>
-          <button id="btnMatchClose" class="btn tiny ghost">閉じる</button>
+          <h3 data-i18n="match.title">AUTO GAIN MATCH（基準チャンネルを選んで本体処理を連動実行）</h3>
+          <button id="btnMatchClose" class="btn tiny ghost" data-i18n="match.close">閉じる</button>
         </div>
-        <p class="hint">
+        <p class="hint" data-i18n="match.hint">
           本体の Gain Match シーケンス（CH A 演奏 → CH B 演奏）を呼び出します。調整したい基準を選んでください。
         </p>
         <div class="match-actions">
-          <button id="btnMatchBtoA" class="btn primary">A を基準に B の Output を合わせる</button>
-          <button id="btnMatchAtoB" class="btn primary">B を基準に A の Output を合わせる</button>
-          <button id="btnMatchCancel" class="btn danger hidden">中断 (Cancel)</button>
-          <button id="btnMatchClear" class="btn ghost">本体トリム解除 (Clear)</button>
+          <button id="btnMatchBtoA" class="btn primary" data-i18n="match.bToA">A を基準に B の Output を合わせる</button>
+          <button id="btnMatchAtoB" class="btn primary" data-i18n="match.aToB">B を基準に A の Output を合わせる</button>
+          <button id="btnMatchCancel" class="btn danger hidden" data-i18n="match.cancel">中断 (Cancel)</button>
+          <button id="btnMatchClear" class="btn ghost" data-i18n="match.clear">本体トリム解除 (Clear)</button>
         </div>
         <div class="form-row match-audio-row">
           <label class="toggle">
             <input type="checkbox" id="matchUseUsbAudio" checked>
-            <span>USB オーディオ計測を併用し、対象 CH の OUTPUT 設定値を直接調整する</span>
+            <span data-i18n="match.useUsbAudio">USB オーディオ計測を併用し、対象 CH の OUTPUT 設定値を直接調整する</span>
           </label>
-          <select id="audioInSelect" class="sel small" title="USB オーディオ録音入力 (RESONA BOX)"></select>
-          <button id="btnRefreshAudio" class="btn tiny ghost">入力更新</button>
+          <select id="audioInSelect" class="sel small" data-i18n-title="match.audioInTitle" title="USB オーディオ録音入力 (RESONA BOX)"></select>
+          <button id="btnRefreshAudio" class="btn tiny ghost" data-i18n="match.refreshAudio">入力更新</button>
         </div>
         <div id="matchStatusBox" class="stats-bar hidden"></div>
       </section>
@@ -114,7 +118,7 @@
         <section id="panelCh0" class="card ch-card active-ch">
           <div class="card-head">
             <h3>CHANNEL A <span id="ch0AmpTag" class="amp-tag">SonicDrive</span></h3>
-            <button class="btn tiny" data-activate-ch="0">アクティブにする</button>
+            <button class="btn tiny" data-activate-ch="0" data-i18n="tone.activateCh">アクティブにする</button>
           </div>
           <div class="amp-grid" id="ampGrid0"></div>
           <div id="knobs0" class="knobs-list"></div>
@@ -123,7 +127,7 @@
         <section id="panelCh1" class="card ch-card">
           <div class="card-head">
             <h3>CHANNEL B <span id="ch1AmpTag" class="amp-tag">SonicDrive</span></h3>
-            <button class="btn tiny" data-activate-ch="1">アクティブにする</button>
+            <button class="btn tiny" data-activate-ch="1" data-i18n="tone.activateCh">アクティブにする</button>
           </div>
           <div class="amp-grid" id="ampGrid1"></div>
           <div id="knobs1" class="knobs-list"></div>
@@ -131,14 +135,14 @@
       </div>
     </main>
 
-    <!-- 2. 4-BAND EQ タブ -->
+    <!-- 2. 4-BAND EQ Tab -->
     <main id="tab-eq" class="tab-panel">
       <section class="card">
         <div class="card-head">
-          <h3>POST 4-BAND EQ (A/B 共通 · LiteAmp Post)</h3>
+          <h3 data-i18n="eq.title">POST 4-BAND EQ (A/B 共通 · LiteAmp Post)</h3>
           <div class="action-group">
-            <label class="toggle"><input type="checkbox" id="eqEnableChk"><span>EQ 有効</span></label>
-            <button id="btnEqReset" class="btn ghost">フラットに戻す</button>
+            <label class="toggle"><input type="checkbox" id="eqEnableChk"><span data-i18n="eq.enable">EQ 有効</span></label>
+            <button id="btnEqReset" class="btn ghost" data-i18n="eq.reset">フラットに戻す</button>
           </div>
         </div>
         <canvas id="eqCurveCanvas" width="880" height="190" class="graph-canvas"></canvas>
@@ -146,120 +150,125 @@
       </section>
     </main>
 
-    <!-- 3. NAM / IR MANAGER タブ -->
+    <!-- 3. NAM / IR MANAGER Tab -->
     <main id="tab-models" class="tab-panel">
       <div class="models-layout">
-        <!-- 左：実機スロット一覧 -->
+        <!-- Left: Device Slots -->
         <section class="card slots-card">
           <div class="card-head">
-            <h3>実機 30 スロット &amp; LiteAmp 枠割当</h3>
+            <h3 data-i18n="models.slotsTitle">実機 30 スロット &amp; LiteAmp 枠割当</h3>
             <div class="seg-group">
               <button id="btnShowNamSlots" class="btn tiny active">NAM (30)</button>
               <button id="btnShowIrSlots" class="btn tiny">IR (30)</button>
-              <button id="btnReloadSlots" class="btn tiny ghost">再読込</button>
+              <button id="btnReloadSlots" class="btn tiny ghost" data-i18n="models.reload">再読込</button>
             </div>
           </div>
-          <p class="hint">実機の任意スロットにモデルを入れたあと、LiteAmp 内の 7 AMP枠 / 3 CAB枠 に割り当てられます。</p>
+          <p class="hint" data-i18n="models.slotsHint">実機の任意スロットにモデルを入れたあと、LiteAmp 内の 7 AMP枠 / 3 CAB枠 に割り当てられます。</p>
           <div id="slotAssignSummary" class="assign-summary"></div>
           <div class="table-scroll">
             <table class="slots-table">
-              <thead><tr><th>Slot</th><th>モデル名</th><th>サイズ</th><th>枠へ割当 / 操作</th></tr></thead>
+              <thead><tr><th data-i18n="models.thSlot">Slot</th><th data-i18n="models.thName">モデル名</th><th data-i18n="models.thSize">サイズ</th><th data-i18n="models.thAction">枠へ割当 / 操作</th></tr></thead>
               <tbody id="slotsTableBody"></tbody>
             </table>
           </div>
         </section>
 
-        <!-- 右：NAM変換＆アップロード / IR変換＆ゲインマッチ -->
+        <!-- Right: NAM & IR Upload -->
         <div class="upload-col">
           <section class="card">
             <div class="card-head">
-              <h3>NAM 変換 &amp; 入れ替え (.nam / .na2l)</h3>
-              <span class="badge">A2-Lite 1871重み / 7,516 B</span>
+              <h3 data-i18n="models.namTitle">NAM 変換 &amp; 入れ替え (.nam / .na2l)</h3>
+              <span class="badge" data-i18n="models.namBadge">A2-Lite 1871重み / 7,516 B</span>
             </div>
             <div id="namDrop" class="dropzone">
               <input type="file" id="namFileInput" accept=".nam,.na2l,.json">
-              <div>ここに <code>.nam</code> (A2-Lite) または <code>.na2l</code> をドロップ / クリックして選択</div>
+              <div data-i18n-html="models.namDrop">ここに <code>.nam</code> (A2-Lite) または <code>.na2l</code> をドロップ / クリックして選択</div>
             </div>
             <div id="namInfoBox" class="info-box hidden"></div>
             <div class="form-row">
-              <label>名前 <input type="text" id="namNameInput" maxlength="23" placeholder="MyAmp"></label>
-              <label>転送先 Slot <select id="namTargetSlot" class="sel"></select></label>
-              <label>同時アサイン <select id="namAssignFrame" class="sel">
-                <option value="-1">割当変更しない</option>
-                <option value="0">AMP枠 1</option><option value="1">AMP枠 2</option>
-                <option value="2">AMP枠 3</option><option value="3">AMP枠 4</option>
-                <option value="4">AMP枠 5</option><option value="5">AMP枠 6</option>
-                <option value="6">AMP枠 7</option>
+              <label><span data-i18n="models.labelName">名前</span> <input type="text" id="namNameInput" maxlength="23" placeholder="MyAmp"></label>
+              <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="namTargetSlot" class="sel"></select></label>
+              <label><span data-i18n="models.labelAssign">同時アサイン</span> <select id="namAssignFrame" class="sel">
+                <option value="-1" data-i18n="models.noAssign">割当変更しない</option>
+                <option value="0" data-i18n="models.ampFrame1">AMP枠 1</option>
+                <option value="1" data-i18n="models.ampFrame2">AMP枠 2</option>
+                <option value="2" data-i18n="models.ampFrame3">AMP枠 3</option>
+                <option value="3" data-i18n="models.ampFrame4">AMP枠 4</option>
+                <option value="4" data-i18n="models.ampFrame5">AMP枠 5</option>
+                <option value="5" data-i18n="models.ampFrame6">AMP枠 6</option>
+                <option value="6" data-i18n="models.ampFrame7">AMP枠 7</option>
               </select></label>
             </div>
             <div class="upload-actions">
-              <button id="btnUploadNam" class="btn primary" disabled>実機 NAM スロットへ書き込む</button>
+              <button id="btnUploadNam" class="btn primary" disabled data-i18n="models.uploadNam">実機 NAM スロットへ書き込む</button>
               <progress id="namProgress" value="0" max="1" class="prog hidden"></progress>
             </div>
           </section>
 
           <section class="card">
             <div class="card-head">
-              <h3>IR 入れ替え &amp; ブラウザ・ゲインマッチ (.wav)</h3>
+              <h3 data-i18n="models.irTitle">IR 入れ替え &amp; ブラウザ・ゲインマッチ (.wav)</h3>
               <span class="badge">48 kHz / 1024 smp / 4,096 B</span>
             </div>
             <div id="irDrop" class="dropzone">
               <input type="file" id="irFileInput" accept=".wav,audio/*">
-              <div>ここにキャビネット IR (<code>.wav</code>) をドロップ / クリックして選択</div>
+              <div data-i18n-html="models.irDrop">ここにキャビネット IR (<code>.wav</code>) をドロップ / クリックして選択</div>
             </div>
 
             <div class="form-grid-2">
-              <label>先頭無音トリム
+              <label><span data-i18n="models.irTrimLabel">先頭無音トリム</span>
                 <select id="irTrimSelect" class="sel">
-                  <option value="-36">自動 (-36 dB 閾値 · 標準)</option>
-                  <option value="-48">自動 (-48 dB 閾値 · 弱め)</option>
-                  <option value="off">トリムなし (先頭維持)</option>
+                  <option value="-36" data-i18n="models.irTrim36">自動 (-36 dB 閾値 · 標準)</option>
+                  <option value="-48" data-i18n="models.irTrim48">自動 (-48 dB 閾値 · 弱め)</option>
+                  <option value="off" data-i18n="models.irTrimOff">トリムなし (先頭維持)</option>
                 </select>
               </label>
-              <label>基準 IR（ゲインマッチ比較元）
+              <label><span data-i18n="models.irRefLabel">基準 IR（ゲインマッチ比較元）</span>
                 <select id="irRefSource" class="sel">
-                  <option value="preset_rock">標準 Rock 基準 (E=4.7224)</option>
-                  <option value="device_slot">実機 IR スロットから読込</option>
-                  <option value="local_wav">ローカル基準 WAV を指定</option>
+                  <option value="preset_rock" data-i18n="models.irRefRock">標準 Rock 基準 (E=4.7224)</option>
+                  <option value="device_slot" data-i18n="models.irRefDevice">実機 IR スロットから読込</option>
+                  <option value="local_wav" data-i18n="models.irRefLocal">ローカル基準 WAV を指定</option>
                 </select>
               </label>
             </div>
 
             <div id="irRefDeviceRow" class="form-row hidden">
-              <label>基準スロット <select id="irRefSlotSelect" class="sel"></select></label>
-              <button id="btnLoadRefFromDevice" class="btn ghost">実機から基準 IR を読込む</button>
+              <label><span data-i18n="models.irRefSlotLabel">基準スロット</span> <select id="irRefSlotSelect" class="sel"></select></label>
+              <button id="btnLoadRefFromDevice" class="btn ghost" data-i18n="models.irLoadRefBtn">実機から基準 IR を読込む</button>
             </div>
             <div id="irRefLocalRow" class="form-row hidden">
               <input type="file" id="irRefFileInput" accept=".wav,audio/*">
             </div>
 
             <div class="form-grid-3">
-              <label>マッチ方式
+              <label><span data-i18n="models.irMatchModeLabel">マッチ方式</span>
                 <select id="irMatchMode" class="sel">
-                  <option value="guitar">ギター帯域 (100Hz–5kHz)</option>
-                  <option value="broadband">広帯域 RMS</option>
+                  <option value="guitar" data-i18n="models.irMatchGuitar">ギター帯域 (100Hz–5kHz)</option>
+                  <option value="broadband" data-i18n="models.irMatchBroad">広帯域 RMS</option>
                 </select>
               </label>
-              <label>手動微調整 (<span id="irTrimDbVal">0.0 dB</span>)
+              <label><span><span data-i18n="models.irManualTrimLabel">手動微調整</span> (<span id="irTrimDbVal">0.0 dB</span>)</span>
                 <input type="range" id="irManualTrimDb" min="-12" max="12" step="0.2" value="0">
               </label>
-              <label class="toggle"><input type="checkbox" id="irPreventClip"><span>ピーク 0 dBFS 未満に制限</span></label>
+              <label class="toggle"><input type="checkbox" id="irPreventClip"><span data-i18n="models.irPreventClip">ピーク 0 dBFS 未満に制限</span></label>
             </div>
 
             <div id="irMatchStats" class="stats-bar hidden"></div>
             <canvas id="irCanvas" width="540" height="150" class="graph-canvas"></canvas>
 
             <div class="form-row">
-              <label>名前 <input type="text" id="irNameInput" maxlength="23" placeholder="MyCabIR"></label>
-              <label>転送先 Slot <select id="irTargetSlot" class="sel"></select></label>
-              <label>同時アサイン <select id="irAssignFrame" class="sel">
-                <option value="-1">割当変更しない</option>
-                <option value="0">CAB枠 1</option><option value="1">CAB枠 2</option><option value="2">CAB枠 3</option>
+              <label><span data-i18n="models.labelName">名前</span> <input type="text" id="irNameInput" maxlength="23" placeholder="MyCabIR"></label>
+              <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="irTargetSlot" class="sel"></select></label>
+              <label><span data-i18n="models.labelAssign">同時アサイン</span> <select id="irAssignFrame" class="sel">
+                <option value="-1" data-i18n="models.noAssign">割当変更しない</option>
+                <option value="0" data-i18n="models.cabFrame1">CAB枠 1</option>
+                <option value="1" data-i18n="models.cabFrame2">CAB枠 2</option>
+                <option value="2" data-i18n="models.cabFrame3">CAB枠 3</option>
               </select></label>
             </div>
             <div class="upload-actions">
-              <button id="btnUploadIr" class="btn primary" disabled>ゲインマッチ済み IR を実機へ書き込む</button>
-              <button id="btnDownloadIrWav" class="btn ghost" disabled>変換後 WAV 保存</button>
+              <button id="btnUploadIr" class="btn primary" disabled data-i18n="models.uploadIr">ゲインマッチ済み IR を実機へ書き込む</button>
+              <button id="btnDownloadIrWav" class="btn ghost" disabled data-i18n="models.downloadIrWav">変換後 WAV 保存</button>
               <progress id="irProgress" value="0" max="1" class="prog hidden"></progress>
             </div>
           </section>
@@ -267,20 +276,20 @@
       </div>
     </main>
 
-    <!-- 4. GLOBAL SETTINGS タブ -->
+    <!-- 4. GLOBAL SETTINGS Tab -->
     <main id="tab-global" class="tab-panel">
       <div class="dual-grid">
         <section class="card">
-          <div class="card-head"><h3>RESONA BOX グローバル設定</h3></div>
+          <div class="card-head"><h3 data-i18n="global.title">RESONA BOX グローバル設定</h3></div>
           <div id="globalSettingsList" class="knobs-list"></div>
         </section>
 
         <section class="card">
           <div class="card-head">
-            <h3>システム GLOBAL 5-BAND EQ</h3>
+            <h3 data-i18n="global.geqTitle">システム GLOBAL 5-BAND EQ</h3>
             <div class="action-group">
-              <label class="toggle"><input type="checkbox" id="geqEnableChk"><span>有効</span></label>
-              <button id="btnGeqSave" class="btn primary tiny">実機へ保存 (Persist)</button>
+              <label class="toggle"><input type="checkbox" id="geqEnableChk"><span data-i18n="global.enable">有効</span></label>
+              <button id="btnGeqSave" class="btn primary tiny" data-i18n="global.persist">実機へ保存 (Persist)</button>
             </div>
           </div>
           <div id="geqSliders" class="knobs-list"></div>
@@ -288,11 +297,11 @@
       </div>
     </main>
 
-    <!-- MIDI ログ -->
+    <!-- MIDI Log -->
     <footer class="log-panel">
       <details>
-        <summary>MIDI / SysEx トラフィックログ <span id="logCount">(0)</span></summary>
-        <div class="log-actions"><button id="btnClearLog" class="btn tiny ghost">クリア</button></div>
+        <summary><span data-i18n="log.title">MIDI / SysEx トラフィックログ</span> <span id="logCount">(0)</span></summary>
+        <div class="log-actions"><button id="btnClearLog" class="btn tiny ghost" data-i18n="log.clear">クリア</button></div>
         <pre id="midiLog"></pre>
       </details>
     </footer>
