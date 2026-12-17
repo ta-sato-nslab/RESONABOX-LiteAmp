@@ -1,7 +1,7 @@
 {
   "name": "LiteAmp",
   "id": "org.nslab.liteamp-box",
-  "version": "0.9.3",
+  "version": "1.0.0",
   "developer": "n-s-lab.tokyo",
   "api": 1,
   "kind": "app",

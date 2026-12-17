@@ -910,7 +910,7 @@ static void init_flat_cab(resona_effect_handle h)
 static resona_effect_handle create_pre_pack()
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "0.9.0");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.0.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.pre");
@@ -929,7 +929,7 @@ static resona_effect_handle create_pre_pack()
 static resona_effect_handle create_post_pack(bool *out_config_post)
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "0.9.2");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.0.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.post");
@@ -2917,7 +2917,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "0.9.3",
+    "org.nslab.liteamp-box", "LiteAmp", "1.0.0",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

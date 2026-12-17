@@ -1,6 +1,6 @@
 # LiteAmp Controller (Creator Lab Mobile & Web)
 
-This directory contains the Creator Lab embedded controller (`clcontrol`) for **LiteAmp** (`org.nslab.liteamp-box` `v0.9.3`).
+This directory contains the Creator Lab embedded controller (`clcontrol`) for **LiteAmp** (`org.nslab.liteamp-box` `v1.0.0`).
 
 - `mobile/` — Touch interface used inside the LIVTRA Creator Lab mobile companion app over Bluetooth MIDI (`shared/creator.js`).
 - `web/` — Desktop browser interface using Web MIDI (`?demo=1` runs an in-memory simulator).
