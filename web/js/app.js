@@ -28,6 +28,38 @@ function trackRangeDrag(inp) {
   inp.addEventListener('blur', end);
 }
 
+function inkForHex(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#0c0f14';
+  const n = parseInt(m[1], 16);
+  const chan = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * chan((n >> 16) & 255) + 0.7152 * chan((n >> 8) & 255) + 0.0722 * chan(n & 255);
+  return lum > 0.179 ? '#0c0f14' : '#ffffff';
+}
+
+let toastTimer = null;
+function showToast(msg, tone = 'ok', ms = 3600) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden', 'ok', 'warn');
+  if (tone === 'ok' || tone === 'warn') el.classList.add(tone);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+function switchModelSubtab(subtab) {
+  document.querySelectorAll('.subtab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.subtab === subtab);
+  });
+  document.querySelectorAll('.subtab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `subtab-${subtab}`);
+  });
+}
+
 // 標準 Rock 参考値 (48kHz 1024サンプル実測値)
 const DEFAULT_ROCK_REF = { energy: 4.72243 };
 
@@ -54,6 +86,7 @@ const app = {
     globalEq: { enabled: false, bands: [0, 0, 0, 0, 0], level: 0 },
   },
   slotTab: 'nam',
+  openGrids: { cab: false, ch0: false, ch1: false },
   selectedPreset: 0,
   presets: new Array(16).fill(null).map((_, i) => ({
     index: i, valid: i === 0, activeCh: 0, cabSlot: 28, cabEnabled: true, ch0Amp: 28, ch1Amp: 28, ch0AmpEnabled: true, ch1AmpEnabled: true,
@@ -383,11 +416,21 @@ function buildStaticControls() {
 function buildGlobalTab() {
   const gs = $('globalSettingsList');
   gs.innerHTML = '';
+  const appendSection = (title) => {
+    const h = document.createElement('div');
+    h.className = 'global-section-title';
+    h.textContent = title;
+    gs.appendChild(h);
+  };
+
   const colorOpts = ACCENT_CHOICES.map((c) => ({ v: c.id, t: colorLabel(c.id) }));
   const specs = [
-    { key: 'chColor0', exactId: 40, type: 'select', stateKind: 'chColor', idx: 0, label: t('global.chAColor'), opts: colorOpts },
-    { key: 'chColor1', exactId: 41, type: 'select', stateKind: 'chColor', idx: 1, label: t('global.chBColor'), opts: colorOpts },
-    { key: 'volume', exactId: 27, type: 'range', min: 0, max: 100, label: 'Master Volume', fmt: (v) => `${v}%` },
+    { section: t('global.secApp'), key: 'chColor0', exactId: 40, type: 'colorSelect', stateKind: 'chColor', idx: 0, label: t('global.chAColor'), opts: colorOpts },
+    { key: 'chColor1', exactId: 41, type: 'colorSelect', stateKind: 'chColor', idx: 1, label: t('global.chBColor'), opts: colorOpts },
+    { key: 'midiThru', exactId: 36, type: 'bool', stateRoot: 'root', label: t('global.midiThru') },
+    { key: 'blockFrames', exactId: 35, type: 'select', label: t('global.blockFrames'),
+      opts: [{ v: 64, t: '64 (~3.8 ms)' }, { v: 128, t: '128 (~6.5 ms)' }, { v: 256, t: '256 (~11.8 ms)' }] },
+    { section: t('global.secDevice'), key: 'volume', exactId: 27, type: 'range', min: 0, max: 100, label: 'Master Volume', fmt: (v) => `${v}%` },
     { key: 'bypass', exactId: 28, type: 'bool', label: 'Global Bypass (Dry)' },
     { key: 'inputGain', exactId: 29, type: 'range', min: -20, max: 20, label: 'Input Gain', fmt: (v) => `${v > 0 ? '+' : ''}${v} dB` },
     { key: 'loopback', exactId: 30, type: 'bool', label: 'USB Loopback' },
@@ -396,14 +439,12 @@ function buildGlobalTab() {
     { key: 'btVolume', exactId: 33, type: 'range', min: 0, max: 100, label: 'Bluetooth Volume', fmt: (v) => `${v}%` },
     { key: 'midiChannel', exactId: 34, type: 'select', label: t('global.midiChannel'),
       opts: [{ v: 0, t: t('global.omni') }, ...Array.from({ length: 16 }, (_, i) => ({ v: i + 1, t: `CH ${i + 1}` }))] },
-    { key: 'midiThru', exactId: 36, type: 'bool', stateRoot: 'root', label: t('global.midiThru') },
-    { key: 'blockFrames', exactId: 35, type: 'select', label: t('global.blockFrames'),
-      opts: [{ v: 64, t: '64 (~3.8 ms)' }, { v: 128, t: '128 (~6.5 ms)' }, { v: 256, t: '256 (~11.8 ms)' }] },
   ];
   specs.forEach((sp) => {
+    if (sp.section) appendSection(sp.section);
     const row = document.createElement('div');
-    row.className = 'knob-row';
     if (sp.type === 'range') {
+      row.className = 'knob-row';
       row.innerHTML = `<label>${sp.label}</label><input type="range" id="g_${sp.key}" min="${sp.min}" max="${sp.max}" step="1"><span class="knob-val" id="vg_${sp.key}"></span>`;
       const inp = row.querySelector('input');
       trackRangeDrag(inp);
@@ -414,7 +455,8 @@ function buildGlobalTab() {
         sendThrottled(`g_${sp.key}`, encodeExactParam(sp.exactId, val), `GLOBAL ${sp.key}=${val}`);
       });
     } else if (sp.type === 'bool') {
-      row.innerHTML = `<label>${sp.label}</label><label class="toggle"><input type="checkbox" id="g_${sp.key}"><span>ON / OFF</span></label><span></span>`;
+      row.className = 'knob-row bool-row';
+      row.innerHTML = `<label>${sp.label}</label><label class="toggle"><input type="checkbox" id="g_${sp.key}"><span>ON / OFF</span></label>`;
       const chk = row.querySelector('input');
       chk.addEventListener('change', () => {
         if (sp.stateRoot === 'root') {
@@ -424,19 +466,26 @@ function buildGlobalTab() {
         }
         sendMidi(encodeExactParam(sp.exactId, chk.checked ? 1 : 0), `GLOBAL ${sp.key}=${chk.checked}`);
       });
-    } else {
-      row.innerHTML = `<label>${sp.label}</label><select class="sel" id="g_${sp.key}"></select><span></span>`;
+    } else if (sp.type === 'colorSelect') {
+      row.className = 'knob-row select-row';
+      row.innerHTML = `<label>${sp.label}</label><div class="color-select-wrap"><span id="g_chColorDot${sp.idx}" class="swatch-dot swatch-lg" aria-hidden="true"></span><select class="sel" id="g_${sp.key}"></select></div>`;
       const sel = row.querySelector('select');
       sp.opts.forEach((o) => sel.add(new Option(o.t, String(o.v))));
       sel.addEventListener('change', () => {
         const val = Number(sel.value);
-        if (sp.stateKind === 'chColor') {
-          if (!app.state.chColor) app.state.chColor = [0, 0];
-          app.state.chColor[sp.idx] = val;
-          renderAll();
-        } else {
-          app.state.global[sp.key] = val;
-        }
+        if (!app.state.chColor) app.state.chColor = [0, 0];
+        app.state.chColor[sp.idx] = val;
+        renderAll();
+        sendMidi(encodeExactParam(sp.exactId, val), `GLOBAL ${sp.key}=${val}`);
+      });
+    } else {
+      row.className = 'knob-row select-row';
+      row.innerHTML = `<label>${sp.label}</label><select class="sel" id="g_${sp.key}"></select>`;
+      const sel = row.querySelector('select');
+      sp.opts.forEach((o) => sel.add(new Option(o.t, String(o.v))));
+      sel.addEventListener('change', () => {
+        const val = Number(sel.value);
+        app.state.global[sp.key] = val;
         sendMidi(encodeExactParam(sp.exactId, val), `GLOBAL ${sp.key}=${val}`);
       });
     }
@@ -452,6 +501,7 @@ function buildGlobalTab() {
     row.className = 'knob-row';
     row.innerHTML = `<label>${lbl}</label><input type="range" id="geq_b${i}" min="-30" max="30" step="1"><span class="knob-val" id="vgeq_b${i}"></span>`;
     const inp = row.querySelector('input');
+    trackRangeDrag(inp);
     inp.addEventListener('input', () => {
       app.state.globalEq.bands[i] = Number(inp.value);
       $(`vgeq_b${i}`).textContent = `${Number(inp.value) > 0 ? '+' : ''}${(Number(inp.value) * 0.5).toFixed(1)} dB`;
@@ -463,6 +513,7 @@ function buildGlobalTab() {
   lvlRow.className = 'knob-row';
   lvlRow.innerHTML = `<label>Master Level</label><input type="range" id="geq_lvl" min="-24" max="24" step="1"><span class="knob-val" id="vgeq_lvl"></span>`;
   const lvlInp = lvlRow.querySelector('input');
+  trackRangeDrag(lvlInp);
   lvlInp.addEventListener('input', () => {
     app.state.globalEq.level = Number(lvlInp.value);
     $('vgeq_lvl').textContent = `${Number(lvlInp.value) > 0 ? '+' : ''}${(Number(lvlInp.value) * 0.5).toFixed(1)} dB`;
@@ -476,6 +527,17 @@ function renderAll() {
   const col = resolveChannelColor(st, st.activeCh);
   document.documentElement.style.setProperty('--accent', col.hex);
   document.documentElement.style.setProperty('--accent-dim', col.hex === '#FFFFFF' ? 'rgba(255,255,255,0.18)' : `${col.hex}2e`);
+  document.documentElement.style.setProperty('--accent-ink', inkForHex(col.hex));
+
+  [0, 1].forEach((ch) => {
+    const c = resolveChannelColor(st, ch);
+    const panel = $(`panelCh${ch}`);
+    if (panel) {
+      panel.style.setProperty('--ch-accent', c.hex);
+      panel.style.setProperty('--ch-accent-soft', c.hex === '#FFFFFF' ? 'rgba(255,255,255,0.18)' : `${c.hex}2e`);
+      panel.style.setProperty('--ch-ink', inkForHex(c.hex));
+    }
+  });
 
   $('meterIn').style.width = `${(st.inLevel / 9) * 100}%`;
   $('meterOut').style.width = `${(st.outLevel / 9) * 100}%`;
@@ -521,6 +583,7 @@ function renderPresetBar() {
 function renderToneTab() {
   renderPresetBar();
   const st = app.state;
+  const lang = getLang();
   $('btnSelectChA').classList.toggle('active', st.activeCh === 0);
   $('btnSelectChB').classList.toggle('active', st.activeCh === 1);
   $('panelCh0').classList.toggle('active-ch', st.activeCh === 0);
@@ -528,63 +591,108 @@ function renderToneTab() {
 
   const cabToggle = $('btnCabToggle');
   cabToggle.textContent = st.cabEnabled ? t('tone.cabOn') : t('tone.cabOff');
-  cabToggle.classList.toggle('active', !!st.cabEnabled);
-  cabToggle.classList.toggle('off-state', !st.cabEnabled);
+  cabToggle.classList.toggle('state-on', !!st.cabEnabled);
+  cabToggle.classList.toggle('state-off', !st.cabEnabled);
   cabToggle.onclick = () => {
     st.cabEnabled = !st.cabEnabled;
-    renderToneTab();
+    renderAll();
     sendMidi(encodeExactParam(39, st.cabEnabled ? 1 : 0), `CAB=${st.cabEnabled ? 'ON' : 'OFF'}`);
   };
 
   const availIrs = getAvailableSlots(app.irSlots);
   const cabSelectList = availIrs.length ? availIrs : app.irSlots;
   const cabSel = $('cabSlotSelect');
-  cabSel.innerHTML = '';
-  cabSelectList.forEach((row) => {
-    const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
-    cabSel.add(new Option(label, String(row.slot)));
-  });
-  if (!cabSelectList.some((r) => r.slot === st.cabSlot)) {
-    cabSel.add(new Option(`${String(st.cabSlot + 1).padStart(2, '0')}: ${cabSlotLabel(st.cabSlot)}`, String(st.cabSlot)));
+  const cabListSig = `${lang}|${st.cabSlot}|` + cabSelectList.map((r) => `${r.slot}:${r.used ? 1 : 0}:${r.name}`).join(',');
+  if (cabSel.dataset.sig !== cabListSig) {
+    cabSel.dataset.sig = cabListSig;
+    cabSel.innerHTML = '';
+    cabSelectList.forEach((row) => {
+      const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
+      cabSel.add(new Option(label, String(row.slot)));
+    });
+    if (!cabSelectList.some((r) => r.slot === st.cabSlot)) {
+      cabSel.add(new Option(`${String(st.cabSlot + 1).padStart(2, '0')}: ${cabSlotLabel(st.cabSlot)}`, String(st.cabSlot)));
+    }
   }
   cabSel.value = String(st.cabSlot);
   cabSel.onchange = () => {
     const slot = Number(cabSel.value);
     st.cabSlot = slot;
     st.cabEnabled = true;
-    renderToneTab();
+    renderAll();
     sendMidi(encodeExactParam(12, slot), `CAB_SLOT=${slot}`);
   };
 
-  const cabWrap = $('cabButtons');
-  cabWrap.innerHTML = '';
-  availIrs.forEach((row) => {
-    const b = document.createElement('button');
-    b.className = `btn tiny ${st.cabEnabled && st.cabSlot === row.slot ? 'active' : ''}`;
-    b.textContent = row.name || `IR ${row.slot + 1}`;
-    b.title = `Slot ${row.slot + 1}`;
-    b.onclick = () => {
-      st.cabSlot = row.slot;
-      st.cabEnabled = true;
+  const cabToggleBtn = $('btnCabGridToggle');
+  const cabCount = availIrs.length || 30;
+  if (cabToggleBtn) {
+    cabToggleBtn.classList.toggle('active', app.openGrids.cab);
+    cabToggleBtn.setAttribute('aria-expanded', app.openGrids.cab ? 'true' : 'false');
+    cabToggleBtn.textContent = app.openGrids.cab ? t('tone.listClose') : t('tone.listOpen', { count: cabCount });
+    cabToggleBtn.onclick = () => {
+      app.openGrids.cab = !app.openGrids.cab;
       renderToneTab();
-      sendMidi(encodeExactParam(12, row.slot), `CAB_SLOT=${row.slot}`);
+      if (app.openGrids.cab) {
+        cabWrap.querySelector('button.active')?.scrollIntoView({ block: 'nearest' });
+      }
     };
-    cabWrap.appendChild(b);
+  }
+
+  const cabWrap = $('cabButtons');
+  cabWrap.classList.toggle('hidden', !app.openGrids.cab || !availIrs.length);
+  const cabBtnsSig = availIrs.map((r) => `${r.slot}:${r.name}`).join(',');
+  if (cabWrap.dataset.sig !== cabBtnsSig) {
+    cabWrap.dataset.sig = cabBtnsSig;
+    cabWrap.innerHTML = '';
+    availIrs.forEach((row) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn tiny';
+      b.dataset.slot = String(row.slot);
+      b.textContent = `${row.slot + 1}: ${row.name || `IR ${row.slot + 1}`}`;
+      b.title = `Slot ${row.slot + 1}: ${row.name || `IR ${row.slot + 1}`}`;
+      b.onclick = () => {
+        st.cabSlot = row.slot;
+        st.cabEnabled = true;
+        renderAll();
+        sendMidi(encodeExactParam(12, row.slot), `CAB_SLOT=${row.slot}`);
+      };
+      cabWrap.appendChild(b);
+    });
+  }
+  cabWrap.querySelectorAll('button[data-slot]').forEach((b) => {
+    b.classList.toggle('active', !!st.cabEnabled && Number(b.dataset.slot) === st.cabSlot);
   });
 
   const availNams = getAvailableSlots(app.namSlots);
   const namSelectList = availNams.length ? availNams : app.namSlots;
+  const namCount = availNams.length || 30;
 
   [0, 1].forEach((ch) => {
     const cp = st.ch[ch];
+    const chCol = resolveChannelColor(st, ch);
+    const isActive = st.activeCh === ch;
+    const gridKey = ch === 0 ? 'ch0' : 'ch1';
+    const isGridOpen = !!app.openGrids[gridKey];
+
     const tag = $(`ch${ch}AmpTag`);
     tag.textContent = cp.ampEnabled ? ampSlotLabel(cp.amp) : 'OFF';
     tag.classList.toggle('is-off', !cp.ampEnabled);
 
+    const dot = $(`chColorDot${ch}`);
+    if (dot) dot.style.background = chCol.hex;
+
+    const actBtn = document.querySelector(`[data-activate-ch="${ch}"]`);
+    if (actBtn) {
+      actBtn.classList.toggle('is-active', isActive);
+      actBtn.disabled = isActive;
+      actBtn.textContent = isActive ? t('tone.activeBadge') : t('tone.activateCh');
+    }
+
     const ampToggle = $(`btnAmpToggle${ch}`);
     ampToggle.textContent = cp.ampEnabled ? t('tone.ampOn') : t('tone.ampOff');
-    ampToggle.classList.toggle('active', !!cp.ampEnabled);
-    ampToggle.classList.toggle('off-state', !cp.ampEnabled);
+    ampToggle.classList.toggle('state-on', !!cp.ampEnabled);
+    ampToggle.classList.toggle('state-off', !cp.ampEnabled);
     ampToggle.onclick = () => {
       cp.ampEnabled = !cp.ampEnabled;
       renderAll();
@@ -592,13 +700,17 @@ function renderToneTab() {
     };
 
     const ampSel = $(`ampSelect${ch}`);
-    ampSel.innerHTML = '';
-    namSelectList.forEach((row) => {
-      const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
-      ampSel.add(new Option(label, String(row.slot)));
-    });
-    if (!namSelectList.some((r) => r.slot === cp.amp)) {
-      ampSel.add(new Option(`${String(cp.amp + 1).padStart(2, '0')}: ${ampSlotLabel(cp.amp)}`, String(cp.amp)));
+    const namListSig = `${lang}|${cp.amp}|` + namSelectList.map((r) => `${r.slot}:${r.used ? 1 : 0}:${r.name}`).join(',');
+    if (ampSel.dataset.sig !== namListSig) {
+      ampSel.dataset.sig = namListSig;
+      ampSel.innerHTML = '';
+      namSelectList.forEach((row) => {
+        const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
+        ampSel.add(new Option(label, String(row.slot)));
+      });
+      if (!namSelectList.some((r) => r.slot === cp.amp)) {
+        ampSel.add(new Option(`${String(cp.amp + 1).padStart(2, '0')}: ${ampSlotLabel(cp.amp)}`, String(cp.amp)));
+      }
     }
     ampSel.value = String(cp.amp);
     ampSel.onchange = () => {
@@ -609,33 +721,60 @@ function renderToneTab() {
       sendMidi(encodeExactParam(ch * 6, slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${slot}`);
     };
 
+    const ampToggleBtn = $(`btnAmpGridToggle${ch}`);
     const grid = $(`ampGrid${ch}`);
-    grid.innerHTML = '';
-    if (!availNams.length) {
-      const msg = document.createElement('span');
-      msg.className = 'hint';
-      msg.textContent = t('tone.noModelsHint');
-      grid.appendChild(msg);
-    } else {
-      availNams.forEach((row) => {
-        const sc = slotColorInfo(row.slot);
-        const btn = document.createElement('button');
-        const isSel = cp.ampEnabled && cp.amp === row.slot;
-        const chipHex = (ch === 1 && isSel && (st.chColor?.[1] ?? 0) === 0 && (st.ch[0]?.ampEnabled ? st.ch[0].amp : 30) === row.slot)
-          ? '#FFFFFF'
-          : sc.hex;
-        btn.className = `amp-chip ${isSel ? 'selected' : ''}`;
-        btn.style.setProperty('--chip-col', chipHex);
-        btn.innerHTML = `<span class="swatch-dot" style="background:${chipHex}"></span><span>${row.slot + 1}: ${row.name || `NAM ${row.slot + 1}`}</span>`;
-        btn.onclick = () => {
-          cp.amp = row.slot;
-          cp.ampEnabled = true;
-          renderAll();
-          sendMidi(encodeExactParam(ch * 6, row.slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${row.slot}`);
-        };
-        grid.appendChild(btn);
-      });
+    if (ampToggleBtn) {
+      ampToggleBtn.classList.toggle('active', isGridOpen);
+      ampToggleBtn.setAttribute('aria-expanded', isGridOpen ? 'true' : 'false');
+      ampToggleBtn.textContent = isGridOpen ? t('tone.listClose') : t('tone.listOpen', { count: namCount });
+      ampToggleBtn.onclick = () => {
+        app.openGrids[gridKey] = !app.openGrids[gridKey];
+        renderToneTab();
+        if (app.openGrids[gridKey]) {
+          grid.querySelector('.amp-chip.selected')?.scrollIntoView({ block: 'nearest' });
+        }
+      };
     }
+
+    grid.classList.toggle('hidden', !isGridOpen);
+    const gridListSig = `${lang}|` + availNams.map((r) => `${r.slot}:${r.name}`).join(',');
+    if (grid.dataset.sig !== gridListSig) {
+      grid.dataset.sig = gridListSig;
+      grid.innerHTML = '';
+      if (!availNams.length) {
+        const msg = document.createElement('span');
+        msg.className = 'hint';
+        msg.textContent = t('tone.noModelsHint');
+        grid.appendChild(msg);
+      } else {
+        availNams.forEach((row) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'amp-chip';
+          btn.dataset.slot = String(row.slot);
+          btn.innerHTML = `<span class="swatch-dot"></span><span class="amp-chip-txt"></span>`;
+          btn.querySelector('.amp-chip-txt').textContent = `${row.slot + 1}: ${row.name || `NAM ${row.slot + 1}`}`;
+          btn.onclick = () => {
+            cp.amp = row.slot;
+            cp.ampEnabled = true;
+            renderAll();
+            sendMidi(encodeExactParam(ch * 6, row.slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${row.slot}`);
+          };
+          grid.appendChild(btn);
+        });
+      }
+    }
+    grid.querySelectorAll('.amp-chip[data-slot]').forEach((btn) => {
+      const slot = Number(btn.dataset.slot);
+      const isSel = cp.ampEnabled && cp.amp === slot;
+      const chipHex = (ch === 1 && isSel && (st.chColor?.[1] ?? 0) === 0 && (st.ch[0]?.ampEnabled ? st.ch[0].amp : 30) === slot)
+        ? '#FFFFFF'
+        : slotColorInfo(slot).hex;
+      btn.classList.toggle('selected', isSel);
+      btn.style.setProperty('--chip-col', chipHex);
+      const dotEl = btn.querySelector('.swatch-dot');
+      if (dotEl) dotEl.style.background = chipHex;
+    });
     CH_KNOB_SPECS.forEach((sp) => {
       const inp = $(`ch${ch}_${sp.key}`);
       if (inp && !activeDrags.has(inp)) {
@@ -743,6 +882,7 @@ function drawEqCurve() {
 
 function renderModelsTab() {
   const isNam = app.slotTab === 'nam';
+  const lang = getLang();
   $('btnShowNamSlots').classList.toggle('active', isNam);
   $('btnShowIrSlots').classList.toggle('active', !isNam);
   $('btnResetNamColors')?.classList.toggle('hidden', !isNam);
@@ -763,54 +903,96 @@ function renderModelsTab() {
     summary.appendChild(sp);
   });
 
-  const tbody = $('slotsTableBody');
-  tbody.innerHTML = '';
   const list = isNam ? app.namSlots : app.irSlots;
+  const tbody = $('slotsTableBody');
+  const assignKey = `${st.ch[0]?.ampEnabled ? st.ch[0].amp : -1},${st.ch[1]?.ampEnabled ? st.ch[1].amp : -1},${st.cabEnabled ? st.cabSlot : -1}`;
+  const tableSig = `${lang}|${isNam ? 'nam' : 'ir'}|${assignKey}|` + list.map((r, i) => `${r.used ? 1 : 0}:${r.name}:${r.bytes}:${isNam ? slotColorInfo(i).id : 0}`).join(';');
+  if (tbody.dataset.sig === tableSig) return;
+  tbody.dataset.sig = tableSig;
+
+  const scrollBox = tbody.closest('.table-scroll');
+  const prevScroll = scrollBox ? scrollBox.scrollTop : 0;
+  tbody.innerHTML = '';
+
   list.forEach((row) => {
     const tr = document.createElement('tr');
+    if (!row.used) tr.className = 'is-empty';
     const nameStr = row.used ? (row.name || t('models.unnamed')) : t('models.empty');
     const sizeStr = row.used ? `${row.bytes} B` : '-';
 
     const tdSlot = document.createElement('td');
+    tdSlot.className = 'col-slot';
     tdSlot.textContent = String(row.slot + 1);
+
     const tdName = document.createElement('td');
-    tdName.textContent = nameStr;
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'slot-name-wrap';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'slot-name-text';
+    nameSpan.title = nameStr;
+    nameSpan.textContent = nameStr;
+    nameWrap.appendChild(nameSpan);
+    if (isNam) {
+      if (st.ch[0]?.ampEnabled && st.ch[0].amp === row.slot) {
+        const b = document.createElement('span');
+        b.className = 'slot-badge';
+        b.textContent = t('models.badgeA');
+        nameWrap.appendChild(b);
+      }
+      if (st.ch[1]?.ampEnabled && st.ch[1].amp === row.slot) {
+        const b = document.createElement('span');
+        b.className = 'slot-badge';
+        b.textContent = t('models.badgeB');
+        nameWrap.appendChild(b);
+      }
+    } else if (st.cabEnabled && st.cabSlot === row.slot) {
+      const b = document.createElement('span');
+      b.className = 'slot-badge';
+      b.textContent = t('models.badgeCab');
+      nameWrap.appendChild(b);
+    }
+    tdName.appendChild(nameWrap);
+
     const tdSize = document.createElement('td');
+    tdSize.className = 'col-size';
     tdSize.textContent = sizeStr;
     tr.append(tdSlot, tdName, tdSize);
 
     if (isNam) {
       const tdCol = document.createElement('td');
-      const wrap = document.createElement('div');
-      wrap.className = 'color-cell';
-      const curCol = slotColorInfo(row.slot);
-      const dot = document.createElement('span');
-      dot.className = 'swatch-dot';
-      dot.style.background = curCol.hex;
-      const colSel = document.createElement('select');
-      colSel.className = 'sel tiny';
+      tdCol.className = 'col-color';
+      const dots = document.createElement('div');
+      dots.className = 'color-dots';
+      const curId = slotColorInfo(row.slot).id;
       SLOT_COLOR_PALETTE.forEach((c) => {
-        colSel.add(new Option(t(`color.${c.key}`), String(c.id)));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `color-dot-btn${c.id === curId ? ' active' : ''}`;
+        btn.style.background = c.hex;
+        const cLabel = t(`color.${c.key}`);
+        btn.title = cLabel;
+        btn.setAttribute('aria-label', `Slot ${row.slot + 1} ${cLabel}`);
+        btn.onclick = async () => {
+          if (!app.state.namColor) app.state.namColor = [...DEFAULT_SLOT_COLORS];
+          app.state.namColor[row.slot] = c.id;
+          renderAll();
+          await sendMidi(encodeSetNamColor(row.slot, c.id), `SET_NAM_COLOR S${row.slot + 1}=${c.name}`);
+        };
+        dots.appendChild(btn);
       });
-      colSel.value = String(curCol.id);
-      colSel.onchange = async () => {
-        const ci = Number(colSel.value) % 5;
-        if (!app.state.namColor) app.state.namColor = [...DEFAULT_SLOT_COLORS];
-        app.state.namColor[row.slot] = ci;
-        renderAll();
-        await sendMidi(encodeSetNamColor(row.slot, ci), `SET_NAM_COLOR S${row.slot + 1}=${SLOT_COLOR_PALETTE[ci].name}`);
-      };
-      wrap.append(dot, colSel);
-      tdCol.appendChild(wrap);
+      tdCol.appendChild(dots);
       tr.appendChild(tdCol);
     }
 
     const tdAct = document.createElement('td');
-    tdAct.className = 'slot-actions';
+    tdAct.className = 'col-act';
     if (row.used) {
+      const actWrap = document.createElement('div');
+      actWrap.className = 'slot-actions';
       if (isNam) {
         [0, 1].forEach((ch) => {
           const btn = document.createElement('button');
+          btn.type = 'button';
           btn.className = 'btn tiny ghost';
           btn.textContent = ch === 0 ? t('models.setChA') : t('models.setChB');
           btn.onclick = () => {
@@ -819,10 +1001,11 @@ function renderModelsTab() {
             renderAll();
             sendMidi(encodeExactParam(ch * 6, row.slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${row.slot}`);
           };
-          tdAct.appendChild(btn);
+          actWrap.appendChild(btn);
         });
       } else {
         const btnCab = document.createElement('button');
+        btnCab.type = 'button';
         btnCab.className = 'btn tiny ghost';
         btnCab.textContent = t('models.setCab');
         btnCab.onclick = () => {
@@ -831,30 +1014,39 @@ function renderModelsTab() {
           renderAll();
           sendMidi(encodeExactParam(12, row.slot), `CAB_SLOT=${row.slot}`);
         };
-        tdAct.appendChild(btnCab);
+        actWrap.appendChild(btnCab);
 
         const btnRef = document.createElement('button');
+        btnRef.type = 'button';
         btnRef.className = 'btn tiny ghost';
         btnRef.textContent = t('models.useAsRef');
-        btnRef.onclick = () => loadIrFromDeviceSlot(row.slot, true);
-        tdAct.appendChild(btnRef);
+        btnRef.onclick = () => {
+          switchModelSubtab('ir');
+          loadIrFromDeviceSlot(row.slot, true);
+        };
+        actWrap.appendChild(btnRef);
 
         const btnDl = document.createElement('button');
+        btnDl.type = 'button';
         btnDl.className = 'btn tiny ghost';
         btnDl.textContent = 'WAV';
         btnDl.onclick = () => downloadIrFromDeviceSlot(row.slot, row.name);
-        tdAct.appendChild(btnDl);
+        actWrap.appendChild(btnDl);
       }
+      tdAct.appendChild(actWrap);
     }
     tr.appendChild(tdAct);
     tbody.appendChild(tr);
   });
+  if (scrollBox) scrollBox.scrollTop = prevScroll;
 }
 
 function renderGlobalTab() {
   const g = app.state.global;
   if ($('g_chColor0')) $('g_chColor0').value = String(app.state.chColor?.[0] ?? 0);
   if ($('g_chColor1')) $('g_chColor1').value = String(app.state.chColor?.[1] ?? 0);
+  if ($('g_chColorDot0')) $('g_chColorDot0').style.background = resolveChannelColor(app.state, 0).hex;
+  if ($('g_chColorDot1')) $('g_chColorDot1').style.background = resolveChannelColor(app.state, 1).hex;
   ['volume', 'inputGain', 'usbVolume', 'btVolume', 'midiChannel', 'blockFrames'].forEach((k) => {
     const el = $(`g_${k}`);
     if (el && !activeDrags.has(el)) el.value = String(g[k]);
@@ -870,10 +1062,12 @@ function renderGlobalTab() {
 
   $('geqEnableChk').checked = !!app.state.globalEq.enabled;
   app.state.globalEq.bands.forEach((v, i) => {
-    $(`geq_b${i}`).value = v;
+    const el = $(`geq_b${i}`);
+    if (el && !activeDrags.has(el)) el.value = v;
     $(`vgeq_b${i}`).textContent = `${v > 0 ? '+' : ''}${(v * 0.5).toFixed(1)} dB`;
   });
-  $('geq_lvl').value = app.state.globalEq.level;
+  const lvlEl = $('geq_lvl');
+  if (lvlEl && !activeDrags.has(lvlEl)) lvlEl.value = app.state.globalEq.level;
   $('vgeq_lvl').textContent = `${app.state.globalEq.level > 0 ? '+' : ''}${(app.state.globalEq.level * 0.5).toFixed(1)} dB`;
 }
 
@@ -963,6 +1157,7 @@ function recalcIrGainMatch() {
     clipNote: res.clipped ? t('models.clipWarn') : '(OK)',
   });
 
+  $('irCanvas')?.classList.remove('hidden');
   drawIrCanvas();
   $('btnDownloadIrWav').disabled = false;
   $('btnUploadIr').disabled = !app.bridge;
@@ -1033,7 +1228,7 @@ async function loadIrFromDeviceSlot(slot, switchToSlotMode = false) {
     }
     recalcIrGainMatch();
   } catch (e) {
-    alert(t('models.refLoadFail', { msg: e.message }));
+    showToast(t('models.refLoadFail', { msg: e.message }), 'warn');
   }
 }
 
@@ -1061,6 +1256,10 @@ function wireEvents() {
       btn.classList.add('active');
       $(`tab-${btn.dataset.tab}`).classList.add('active');
     };
+  });
+
+  document.querySelectorAll('.subtab').forEach((btn) => {
+    btn.onclick = () => switchModelSubtab(btn.dataset.subtab);
   });
 
   $('btnRefreshPorts').onclick = refreshUsbPorts;
@@ -1192,6 +1391,47 @@ function wireEvents() {
   });
   $('btnCopyAtoB').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 0), 'COPY A->B');
   $('btnCopyBtoA').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 127), 'COPY B->A');
+
+  const stepSlot = (list, curSlot, dir) => {
+    const avail = getAvailableSlots(list);
+    const pool = avail.length ? avail : list;
+    if (!pool.length) return curSlot;
+    const idx = pool.findIndex((r) => r.slot === curSlot);
+    const nextIdx = idx < 0
+      ? (dir >= 0 ? 0 : pool.length - 1)
+      : (idx + dir + pool.length) % pool.length;
+    return pool[nextIdx].slot;
+  };
+  $('btnCabPrev').onclick = () => {
+    const slot = stepSlot(app.irSlots, app.state.cabSlot, -1);
+    app.state.cabSlot = slot;
+    app.state.cabEnabled = true;
+    renderAll();
+    sendMidi(encodeExactParam(12, slot), `CAB_SLOT=${slot}`);
+  };
+  $('btnCabNext').onclick = () => {
+    const slot = stepSlot(app.irSlots, app.state.cabSlot, +1);
+    app.state.cabSlot = slot;
+    app.state.cabEnabled = true;
+    renderAll();
+    sendMidi(encodeExactParam(12, slot), `CAB_SLOT=${slot}`);
+  };
+  [0, 1].forEach((ch) => {
+    $(`btnAmpPrev${ch}`).onclick = () => {
+      const slot = stepSlot(app.namSlots, app.state.ch[ch].amp, -1);
+      app.state.ch[ch].amp = slot;
+      app.state.ch[ch].ampEnabled = true;
+      renderAll();
+      sendMidi(encodeExactParam(ch * 6, slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${slot}`);
+    };
+    $(`btnAmpNext${ch}`).onclick = () => {
+      const slot = stepSlot(app.namSlots, app.state.ch[ch].amp, +1);
+      app.state.ch[ch].amp = slot;
+      app.state.ch[ch].ampEnabled = true;
+      renderAll();
+      sendMidi(encodeExactParam(ch * 6, slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${slot}`);
+    };
+  });
 
   $('eqEnableChk').onchange = () => sendMidi(encodeExactParam(16, $('eqEnableChk').checked ? 1 : 0), 'EQ ENABLE');
   $('btnEqReset').onclick = async () => {
@@ -1350,9 +1590,9 @@ function wireEvents() {
       }
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
-      alert(t('models.namUploadOk', { slot: slot + 1, name }));
+      showToast(t('models.namUploadOk', { slot: slot + 1, name }), 'ok');
     } catch (e) {
-      alert(t('models.namUploadFail', { msg: e.message }));
+      showToast(t('models.namUploadFail', { msg: e.message }), 'warn');
     } finally {
       prog.classList.add('hidden');
     }
@@ -1404,9 +1644,9 @@ function wireEvents() {
       }
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
-      alert(t('models.irUploadOk', { slot: slot + 1, name }));
+      showToast(t('models.irUploadOk', { slot: slot + 1, name }), 'ok');
     } catch (e) {
-      alert(t('models.irUploadFail', { msg: e.message }));
+      showToast(t('models.irUploadFail', { msg: e.message }), 'warn');
     } finally {
       prog.classList.add('hidden');
     }
