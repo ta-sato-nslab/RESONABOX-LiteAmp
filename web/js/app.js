@@ -1,9 +1,10 @@
 // LiteAmp Utility UI ロジック (USB MIDI / Chrome BLE-MIDI / Demo 対応)
 import {
-  DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC,
-  outputPermilleToDb, stepChannelParam, applyIncomingStandardMidi, encodeExactParam, encodeGetState, encodeSetSlotMap,
+  SLOT_COLOR_PALETTE, ACCENT_CHOICES, DEFAULT_SLOT_COLORS,
+  EQ_FIELDS, CC, resolveChannelColor, isSameAmpChB,
+  outputPermilleToDb, stepChannelParam, applyIncomingStandardMidi, encodeExactParam, encodeGetState,
   encodeSetGlobalEq, encodeRescanModels, encodeGetPresets, encodeSavePresetNamed,
-  encodeLoadPreset, encodeDeletePreset, encodeCC, decodeLiteAmpSysEx,
+  encodeLoadPreset, encodeDeletePreset, encodeSetNamColor, encodeCC, decodeLiteAmpSysEx,
 } from './liteamp-midi.js';
 import {
   parseNamToNa2l, decodeAndProcessIr, decodeBinToIr, encodeIrToBin,
@@ -34,24 +35,28 @@ const app = {
   transport: null,
   bridge: null,
   deviceInfo: null,
+  bundledManifest: null,
+  bundledBusy: false,
   state: {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false, midiThru: false,
-    cab: 1, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
+    cabSlot: 28, cabEnabled: true, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
     matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
+      { amp: 28, ampEnabled: true, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 28, ampEnabled: true, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
-    ampSlots: [23, 24, 25, 26, 27, 28, 29],
-    cabSlots: [27, 28, 29],
+    chColor: [0, 0],
+    namColor: [...DEFAULT_SLOT_COLORS],
+    namUsedMask: 0,
+    irUsedMask: 0,
     global: { volume: 100, bypass: false, inputGain: 0, loopback: false, usbVolume: 100, btEnable: true, btVolume: 100, midiChannel: 0, blockFrames: 64 },
     globalEq: { enabled: false, bands: [0, 0, 0, 0, 0], level: 0 },
   },
   slotTab: 'nam',
   selectedPreset: 0,
   presets: new Array(16).fill(null).map((_, i) => ({
-    index: i, valid: i === 0, activeCh: 0, cab: 1, ch0Amp: 5, ch1Amp: 5,
+    index: i, valid: i === 0, activeCh: 0, cabSlot: 28, cabEnabled: true, ch0Amp: 28, ch1Amp: 28, ch0AmpEnabled: true, ch1AmpEnabled: true,
     name: i === 0 ? 'INIT' : `PRESET ${String(i + 1).padStart(2, '0')}`,
   })),
   namSlots: new Array(30).fill(null).map((_, i) => ({ slot: i, used: false, name: '', bytes: 0 })),
@@ -229,17 +234,31 @@ const CH_KNOB_SPECS = [
     fmt: (v) => (v === 0 ? 'OFF' : `${v}%`) },
 ];
 
-function ampSlotLabel(frameIdx) {
-  const s = app.state.ampSlots[frameIdx];
+function ampSlotLabel(slotIdx) {
+  const s = clamp(Number(slotIdx) || 0, 0, 29);
   const slotObj = app.namSlots[s];
-  return slotObj?.used && slotObj.name ? slotObj.name : DEFAULT_AMP_PALETTE[frameIdx].defaultName;
+  return slotObj?.used && slotObj.name ? slotObj.name : `NAM ${String(s + 1).padStart(2, '0')}`;
 }
 
-function cabSlotLabel(cabIdx) {
-  if (cabIdx >= 3) return 'OFF';
-  const s = app.state.cabSlots[cabIdx];
+function cabSlotLabel(slotIdx) {
+  const s = clamp(Number(slotIdx) || 0, 0, 29);
   const slotObj = app.irSlots[s];
-  return slotObj?.used && slotObj.name ? slotObj.name : DEFAULT_CAB_NAMES[cabIdx];
+  return slotObj?.used && slotObj.name ? slotObj.name : `IR ${String(s + 1).padStart(2, '0')}`;
+}
+
+function getAvailableSlots(list) {
+  return list.filter((item) => item.used);
+}
+
+function colorLabel(colorId) {
+  const keys = ['color.auto', 'color.red', 'color.blue', 'color.green', 'color.yellow', 'color.purple'];
+  return t(keys[colorId] || 'color.auto');
+}
+
+function slotColorInfo(slotIdx) {
+  const s = clamp(Number(slotIdx) || 0, 0, 29);
+  const ci = (app.state.namColor?.[s] ?? DEFAULT_SLOT_COLORS[s]) % 5;
+  return SLOT_COLOR_PALETTE[ci];
 }
 
 function buildStaticControls() {
@@ -334,14 +353,29 @@ function buildStaticControls() {
   });
 
   // スロット選択肢 (1..30)
-  ['namTargetSlot', 'irTargetSlot', 'irRefSlotSelect'].forEach((id) => {
+  ['namTargetSlot', 'irTargetSlot', 'irRefSlotSelect', 'bundledNamSlot', 'bundledIrSlot'].forEach((id) => {
     const sel = $(id);
+    if (!sel) return;
     sel.innerHTML = '';
     for (let i = 0; i < 30; i++) sel.add(new Option(`Slot ${i + 1}`, String(i)));
   });
   $('namTargetSlot').value = '28';
   $('irTargetSlot').value = '28';
   $('irRefSlotSelect').value = '27';
+  if ($('bundledNamSlot')) $('bundledNamSlot').value = '23';
+  if ($('bundledIrSlot')) $('bundledIrSlot').value = '27';
+  if ($('bundledNamStart')) {
+    const sel = $('bundledNamStart');
+    sel.innerHTML = '';
+    for (let i = 0; i <= 23; i++) sel.add(new Option(`Slot ${i + 1}..${i + 7}`, String(i)));
+    sel.value = '23';
+  }
+  if ($('bundledIrStart')) {
+    const sel = $('bundledIrStart');
+    sel.innerHTML = '';
+    for (let i = 0; i <= 27; i++) sel.add(new Option(`Slot ${i + 1}..${i + 3}`, String(i)));
+    sel.value = '27';
+  }
 
   buildGlobalTab();
 }
@@ -349,7 +383,10 @@ function buildStaticControls() {
 function buildGlobalTab() {
   const gs = $('globalSettingsList');
   gs.innerHTML = '';
+  const colorOpts = ACCENT_CHOICES.map((c) => ({ v: c.id, t: colorLabel(c.id) }));
   const specs = [
+    { key: 'chColor0', exactId: 40, type: 'select', stateKind: 'chColor', idx: 0, label: t('global.chAColor'), opts: colorOpts },
+    { key: 'chColor1', exactId: 41, type: 'select', stateKind: 'chColor', idx: 1, label: t('global.chBColor'), opts: colorOpts },
     { key: 'volume', exactId: 27, type: 'range', min: 0, max: 100, label: 'Master Volume', fmt: (v) => `${v}%` },
     { key: 'bypass', exactId: 28, type: 'bool', label: 'Global Bypass (Dry)' },
     { key: 'inputGain', exactId: 29, type: 'range', min: -20, max: 20, label: 'Input Gain', fmt: (v) => `${v > 0 ? '+' : ''}${v} dB` },
@@ -393,7 +430,13 @@ function buildGlobalTab() {
       sp.opts.forEach((o) => sel.add(new Option(o.t, String(o.v))));
       sel.addEventListener('change', () => {
         const val = Number(sel.value);
-        app.state.global[sp.key] = val;
+        if (sp.stateKind === 'chColor') {
+          if (!app.state.chColor) app.state.chColor = [0, 0];
+          app.state.chColor[sp.idx] = val;
+          renderAll();
+        } else {
+          app.state.global[sp.key] = val;
+        }
         sendMidi(encodeExactParam(sp.exactId, val), `GLOBAL ${sp.key}=${val}`);
       });
     }
@@ -430,10 +473,9 @@ function buildGlobalTab() {
 
 function renderAll() {
   const st = app.state;
-  const activeAmp = st.ch[st.activeCh & 1]?.amp ?? 5;
-  const pal = DEFAULT_AMP_PALETTE[activeAmp] || DEFAULT_AMP_PALETTE[5];
-  document.documentElement.style.setProperty('--accent', pal.color);
-  document.documentElement.style.setProperty('--accent-dim', `${pal.color}2e`);
+  const col = resolveChannelColor(st, st.activeCh);
+  document.documentElement.style.setProperty('--accent', col.hex);
+  document.documentElement.style.setProperty('--accent-dim', col.hex === '#FFFFFF' ? 'rgba(255,255,255,0.18)' : `${col.hex}2e`);
 
   $('meterIn').style.width = `${(st.inLevel / 9) * 100}%`;
   $('meterOut').style.width = `${(st.outLevel / 9) * 100}%`;
@@ -484,37 +526,116 @@ function renderToneTab() {
   $('panelCh0').classList.toggle('active-ch', st.activeCh === 0);
   $('panelCh1').classList.toggle('active-ch', st.activeCh === 1);
 
+  const cabToggle = $('btnCabToggle');
+  cabToggle.textContent = st.cabEnabled ? t('tone.cabOn') : t('tone.cabOff');
+  cabToggle.classList.toggle('active', !!st.cabEnabled);
+  cabToggle.classList.toggle('off-state', !st.cabEnabled);
+  cabToggle.onclick = () => {
+    st.cabEnabled = !st.cabEnabled;
+    renderToneTab();
+    sendMidi(encodeExactParam(39, st.cabEnabled ? 1 : 0), `CAB=${st.cabEnabled ? 'ON' : 'OFF'}`);
+  };
+
+  const availIrs = getAvailableSlots(app.irSlots);
+  const cabSelectList = availIrs.length ? availIrs : app.irSlots;
+  const cabSel = $('cabSlotSelect');
+  cabSel.innerHTML = '';
+  cabSelectList.forEach((row) => {
+    const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
+    cabSel.add(new Option(label, String(row.slot)));
+  });
+  if (!cabSelectList.some((r) => r.slot === st.cabSlot)) {
+    cabSel.add(new Option(`${String(st.cabSlot + 1).padStart(2, '0')}: ${cabSlotLabel(st.cabSlot)}`, String(st.cabSlot)));
+  }
+  cabSel.value = String(st.cabSlot);
+  cabSel.onchange = () => {
+    const slot = Number(cabSel.value);
+    st.cabSlot = slot;
+    st.cabEnabled = true;
+    renderToneTab();
+    sendMidi(encodeExactParam(12, slot), `CAB_SLOT=${slot}`);
+  };
+
   const cabWrap = $('cabButtons');
   cabWrap.innerHTML = '';
-  for (let c = 0; c < 4; c++) {
+  availIrs.forEach((row) => {
     const b = document.createElement('button');
-    b.className = `btn tiny ${st.cab === c ? 'active' : ''}`;
-    b.textContent = cabSlotLabel(c);
+    b.className = `btn tiny ${st.cabEnabled && st.cabSlot === row.slot ? 'active' : ''}`;
+    b.textContent = row.name || `IR ${row.slot + 1}`;
+    b.title = `Slot ${row.slot + 1}`;
     b.onclick = () => {
-      st.cab = c;
+      st.cabSlot = row.slot;
+      st.cabEnabled = true;
       renderToneTab();
-      sendMidi(encodeExactParam(12, c), `CAB=${cabSlotLabel(c)}`);
+      sendMidi(encodeExactParam(12, row.slot), `CAB_SLOT=${row.slot}`);
     };
     cabWrap.appendChild(b);
-  }
+  });
+
+  const availNams = getAvailableSlots(app.namSlots);
+  const namSelectList = availNams.length ? availNams : app.namSlots;
 
   [0, 1].forEach((ch) => {
     const cp = st.ch[ch];
-    $(`ch${ch}AmpTag`).textContent = ampSlotLabel(cp.amp);
+    const tag = $(`ch${ch}AmpTag`);
+    tag.textContent = cp.ampEnabled ? ampSlotLabel(cp.amp) : 'OFF';
+    tag.classList.toggle('is-off', !cp.ampEnabled);
+
+    const ampToggle = $(`btnAmpToggle${ch}`);
+    ampToggle.textContent = cp.ampEnabled ? t('tone.ampOn') : t('tone.ampOff');
+    ampToggle.classList.toggle('active', !!cp.ampEnabled);
+    ampToggle.classList.toggle('off-state', !cp.ampEnabled);
+    ampToggle.onclick = () => {
+      cp.ampEnabled = !cp.ampEnabled;
+      renderAll();
+      sendMidi(encodeExactParam(37 + ch, cp.ampEnabled ? 1 : 0), `CH${ch ? 'B' : 'A'} AMP=${cp.ampEnabled ? 'ON' : 'OFF'}`);
+    };
+
+    const ampSel = $(`ampSelect${ch}`);
+    ampSel.innerHTML = '';
+    namSelectList.forEach((row) => {
+      const label = `${String(row.slot + 1).padStart(2, '0')}: ${row.used ? (row.name || t('models.unnamed')) : t('models.empty')}`;
+      ampSel.add(new Option(label, String(row.slot)));
+    });
+    if (!namSelectList.some((r) => r.slot === cp.amp)) {
+      ampSel.add(new Option(`${String(cp.amp + 1).padStart(2, '0')}: ${ampSlotLabel(cp.amp)}`, String(cp.amp)));
+    }
+    ampSel.value = String(cp.amp);
+    ampSel.onchange = () => {
+      const slot = Number(ampSel.value);
+      cp.amp = slot;
+      cp.ampEnabled = true;
+      renderAll();
+      sendMidi(encodeExactParam(ch * 6, slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${slot}`);
+    };
+
     const grid = $(`ampGrid${ch}`);
     grid.innerHTML = '';
-    DEFAULT_AMP_PALETTE.forEach((p, idx) => {
-      const btn = document.createElement('button');
-      btn.className = `amp-chip ${cp.amp === idx ? 'selected' : ''}`;
-      btn.style.setProperty('--chip-col', p.color);
-      btn.textContent = `${idx + 1}: ${ampSlotLabel(idx)}`;
-      btn.onclick = () => {
-        cp.amp = idx;
-        renderAll();
-        sendMidi(encodeExactParam(ch * 6 + 0, idx), `CH${ch ? 'B' : 'A'} AMP=${idx}`);
-      };
-      grid.appendChild(btn);
-    });
+    if (!availNams.length) {
+      const msg = document.createElement('span');
+      msg.className = 'hint';
+      msg.textContent = t('tone.noModelsHint');
+      grid.appendChild(msg);
+    } else {
+      availNams.forEach((row) => {
+        const sc = slotColorInfo(row.slot);
+        const btn = document.createElement('button');
+        const isSel = cp.ampEnabled && cp.amp === row.slot;
+        const chipHex = (ch === 1 && isSel && (st.chColor?.[1] ?? 0) === 0 && (st.ch[0]?.ampEnabled ? st.ch[0].amp : 30) === row.slot)
+          ? '#FFFFFF'
+          : sc.hex;
+        btn.className = `amp-chip ${isSel ? 'selected' : ''}`;
+        btn.style.setProperty('--chip-col', chipHex);
+        btn.innerHTML = `<span class="swatch-dot" style="background:${chipHex}"></span><span>${row.slot + 1}: ${row.name || `NAM ${row.slot + 1}`}</span>`;
+        btn.onclick = () => {
+          cp.amp = row.slot;
+          cp.ampEnabled = true;
+          renderAll();
+          sendMidi(encodeExactParam(ch * 6, row.slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${row.slot}`);
+        };
+        grid.appendChild(btn);
+      });
+    }
     CH_KNOB_SPECS.forEach((sp) => {
       const inp = $(`ch${ch}_${sp.key}`);
       if (inp && !activeDrags.has(inp)) {
@@ -624,52 +745,94 @@ function renderModelsTab() {
   const isNam = app.slotTab === 'nam';
   $('btnShowNamSlots').classList.toggle('active', isNam);
   $('btnShowIrSlots').classList.toggle('active', !isNam);
+  $('btnResetNamColors')?.classList.toggle('hidden', !isNam);
+  $('thSlotColor')?.classList.toggle('hidden', !isNam);
 
+  const st = app.state;
   const summary = $('slotAssignSummary');
   summary.innerHTML = '';
-  if (isNam) {
-    app.state.ampSlots.forEach((slotIdx, f) => {
-      const sp = document.createElement('span');
-      sp.className = 'assign-pill';
-      sp.textContent = `AMP${f + 1}: S${slotIdx + 1} (${ampSlotLabel(f)})`;
-      summary.appendChild(sp);
-    });
-  } else {
-    app.state.cabSlots.forEach((slotIdx, f) => {
-      const sp = document.createElement('span');
-      sp.className = 'assign-pill';
-      sp.textContent = `CAB${f + 1}: S${slotIdx + 1} (${cabSlotLabel(f)})`;
-      summary.appendChild(sp);
-    });
-  }
+  const pills = [
+    `CH A: ${st.ch[0]?.ampEnabled ? `S${st.ch[0].amp + 1} (${ampSlotLabel(st.ch[0].amp)})` : 'OFF'}`,
+    `CH B: ${st.ch[1]?.ampEnabled ? `S${st.ch[1].amp + 1} (${ampSlotLabel(st.ch[1].amp)})` : 'OFF'}`,
+    `CAB: ${st.cabEnabled ? `S${st.cabSlot + 1} (${cabSlotLabel(st.cabSlot)})` : 'OFF'}`,
+  ];
+  pills.forEach((txt) => {
+    const sp = document.createElement('span');
+    sp.className = 'assign-pill';
+    sp.textContent = txt;
+    summary.appendChild(sp);
+  });
 
   const tbody = $('slotsTableBody');
   tbody.innerHTML = '';
   const list = isNam ? app.namSlots : app.irSlots;
-  const maxFrames = isNam ? 7 : 3;
   list.forEach((row) => {
     const tr = document.createElement('tr');
     const nameStr = row.used ? (row.name || t('models.unnamed')) : t('models.empty');
     const sizeStr = row.used ? `${row.bytes} B` : '-';
-    const tdAct = document.createElement('td');
 
-    if (row.used) {
-      const sel = document.createElement('select');
-      sel.className = 'sel tiny';
-      sel.add(new Option(t('models.assignPlaceholder'), '-1'));
-      for (let f = 0; f < maxFrames; f++) {
-        sel.add(new Option(t('models.assignSlot', { kind: isNam ? 'AMP' : 'CAB', num: f + 1 }), String(f)));
-      }
-      sel.onchange = () => {
-        const f = Number(sel.value);
-        if (f >= 0) {
-          sendMidi(encodeSetSlotMap(isNam ? 0 : 1, f, row.slot), `SET_SLOT_MAP ${isNam ? 'NAM' : 'IR'}[${f}]=${row.slot}`);
-          sel.value = '-1';
-        }
+    const tdSlot = document.createElement('td');
+    tdSlot.textContent = String(row.slot + 1);
+    const tdName = document.createElement('td');
+    tdName.textContent = nameStr;
+    const tdSize = document.createElement('td');
+    tdSize.textContent = sizeStr;
+    tr.append(tdSlot, tdName, tdSize);
+
+    if (isNam) {
+      const tdCol = document.createElement('td');
+      const wrap = document.createElement('div');
+      wrap.className = 'color-cell';
+      const curCol = slotColorInfo(row.slot);
+      const dot = document.createElement('span');
+      dot.className = 'swatch-dot';
+      dot.style.background = curCol.hex;
+      const colSel = document.createElement('select');
+      colSel.className = 'sel tiny';
+      SLOT_COLOR_PALETTE.forEach((c) => {
+        colSel.add(new Option(t(`color.${c.key}`), String(c.id)));
+      });
+      colSel.value = String(curCol.id);
+      colSel.onchange = async () => {
+        const ci = Number(colSel.value) % 5;
+        if (!app.state.namColor) app.state.namColor = [...DEFAULT_SLOT_COLORS];
+        app.state.namColor[row.slot] = ci;
+        renderAll();
+        await sendMidi(encodeSetNamColor(row.slot, ci), `SET_NAM_COLOR S${row.slot + 1}=${SLOT_COLOR_PALETTE[ci].name}`);
       };
-      tdAct.appendChild(sel);
+      wrap.append(dot, colSel);
+      tdCol.appendChild(wrap);
+      tr.appendChild(tdCol);
+    }
 
-      if (!isNam) {
+    const tdAct = document.createElement('td');
+    tdAct.className = 'slot-actions';
+    if (row.used) {
+      if (isNam) {
+        [0, 1].forEach((ch) => {
+          const btn = document.createElement('button');
+          btn.className = 'btn tiny ghost';
+          btn.textContent = ch === 0 ? t('models.setChA') : t('models.setChB');
+          btn.onclick = () => {
+            app.state.ch[ch].amp = row.slot;
+            app.state.ch[ch].ampEnabled = true;
+            renderAll();
+            sendMidi(encodeExactParam(ch * 6, row.slot), `CH${ch ? 'B' : 'A'} AMP_SLOT=${row.slot}`);
+          };
+          tdAct.appendChild(btn);
+        });
+      } else {
+        const btnCab = document.createElement('button');
+        btnCab.className = 'btn tiny ghost';
+        btnCab.textContent = t('models.setCab');
+        btnCab.onclick = () => {
+          app.state.cabSlot = row.slot;
+          app.state.cabEnabled = true;
+          renderAll();
+          sendMidi(encodeExactParam(12, row.slot), `CAB_SLOT=${row.slot}`);
+        };
+        tdAct.appendChild(btnCab);
+
         const btnRef = document.createElement('button');
         btnRef.className = 'btn tiny ghost';
         btnRef.textContent = t('models.useAsRef');
@@ -683,7 +846,6 @@ function renderModelsTab() {
         tdAct.appendChild(btnDl);
       }
     }
-    tr.innerHTML = `<td>${row.slot + 1}</td><td>${nameStr}</td><td>${sizeStr}</td>`;
     tr.appendChild(tdAct);
     tbody.appendChild(tr);
   });
@@ -691,6 +853,8 @@ function renderModelsTab() {
 
 function renderGlobalTab() {
   const g = app.state.global;
+  if ($('g_chColor0')) $('g_chColor0').value = String(app.state.chColor?.[0] ?? 0);
+  if ($('g_chColor1')) $('g_chColor1').value = String(app.state.chColor?.[1] ?? 0);
   ['volume', 'inputGain', 'usbVolume', 'btVolume', 'midiChannel', 'blockFrames'].forEach((k) => {
     const el = $(`g_${k}`);
     if (el && !activeDrags.has(el)) el.value = String(g[k]);
@@ -945,12 +1109,13 @@ function wireEvents() {
     const cur = app.presets[app.selectedPreset];
     const name = $('presetNameInput').value.trim() || cur?.name || `PRESET ${String(app.selectedPreset + 1).padStart(2, '0')}`;
     const payload = {
-      format: 'liteamp-preset-v1',
+      format: 'liteamp-preset-v2',
       name: name.slice(0, 12),
       activeCh: app.state.activeCh & 1,
-      cab: clamp(Math.round(app.state.cab ?? 1), 0, 3),
+      cabSlot: clamp(Math.round(app.state.cabSlot ?? 28), 0, 29),
+      cabEnabled: !!app.state.cabEnabled,
       ch: app.state.ch.map((c) => ({
-        amp: c.amp, gateTenths: c.gateTenths, inputTenths: c.inputTenths,
+        amp: c.amp, ampEnabled: !!c.ampEnabled, gateTenths: c.gateTenths, inputTenths: c.inputTenths,
         outPermille: c.outPermille, colorPct: c.colorPct, delayPct: c.delayPct,
       })),
     };
@@ -966,35 +1131,53 @@ function wireEvents() {
     try {
       const obj = JSON.parse(await f.text());
       if (!Array.isArray(obj.ch) || obj.ch.length < 2) throw new Error(t('preset.importErrNoCh'));
-      const sanitizeCh = (src, fallback) => ({
-        amp: clamp(Math.round(Number(src?.amp ?? fallback.amp)), 0, 6),
-        gateTenths: clamp(Math.round(Number(src?.gateTenths ?? fallback.gateTenths)), 0, 800),
-        inputTenths: clamp(Math.round(Number(
-          src?.inputTenths ?? (src?.inputHalf != null ? src.inputHalf * 5 : fallback.inputTenths)
-        )), -240, 120),
-        outPermille: clamp(Math.round(Number(
-          src?.outPermille ?? (src?.outNorm != null ? src.outNorm * 10 : fallback.outPermille)
-        )), 0, 1000),
-        colorPct: clamp(Math.round(Number(src?.colorPct ?? fallback.colorPct)), -100, 100),
-        delayPct: clamp(Math.round(Number(src?.delayPct ?? fallback.delayPct)), 0, 100),
-      });
+      const legacyAmpMap = [23, 24, 25, 26, 27, 28, 29];
+      const isV2 = obj.format === 'liteamp-preset-v2';
+      const sanitizeCh = (src, fallback) => {
+        const rawAmp = Number(src?.amp ?? fallback.amp);
+        const amp = isV2
+          ? clamp(Math.round(rawAmp), 0, 29)
+          : (rawAmp <= 6 ? legacyAmpMap[Math.max(0, Math.round(rawAmp))] : clamp(Math.round(rawAmp), 0, 29));
+        return {
+          amp,
+          ampEnabled: src?.ampEnabled !== undefined ? !!src.ampEnabled : true,
+          gateTenths: clamp(Math.round(Number(src?.gateTenths ?? fallback.gateTenths)), 0, 800),
+          inputTenths: clamp(Math.round(Number(
+            src?.inputTenths ?? (src?.inputHalf != null ? src.inputHalf * 5 : fallback.inputTenths)
+          )), -240, 120),
+          outPermille: clamp(Math.round(Number(
+            src?.outPermille ?? (src?.outNorm != null ? src.outNorm * 10 : fallback.outPermille)
+          )), 0, 1000),
+          colorPct: clamp(Math.round(Number(src?.colorPct ?? fallback.colorPct)), -100, 100),
+          delayPct: clamp(Math.round(Number(src?.delayPct ?? fallback.delayPct)), 0, 100),
+        };
+      };
       const ch0 = sanitizeCh(obj.ch[0], app.state.ch[0]);
       const ch1 = sanitizeCh(obj.ch[1], app.state.ch[1]);
-      const cab = clamp(Math.round(Number(obj.cab ?? app.state.cab)), 0, 3);
+      const cabSlot = isV2
+        ? clamp(Math.round(Number(obj.cabSlot ?? app.state.cabSlot)), 0, 29)
+        : (Number(obj.cab ?? 1) < 3 ? 27 + Math.round(Number(obj.cab ?? 1)) : app.state.cabSlot);
+      const cabEnabled = isV2
+        ? (obj.cabEnabled !== undefined ? !!obj.cabEnabled : true)
+        : Number(obj.cab ?? 1) < 3;
       const activeCh = (Number(obj.activeCh ?? app.state.activeCh) ? 1 : 0);
       const cleanName = String(obj.name ?? f.name.replace(/\.json$/i, '')).replace(/[^\x20-\x7e]/g, '').trim().slice(0, 12)
         || `PRESET ${String(app.selectedPreset + 1).padStart(2, '0')}`;
 
       app.state.ch = [ch0, ch1];
-      app.state.cab = cab;
+      app.state.cabSlot = cabSlot;
+      app.state.cabEnabled = cabEnabled;
       app.state.activeCh = activeCh;
       $('presetNameInput').value = cleanName;
       renderAll();
 
       const keys = ['amp', 'gateTenths', 'inputTenths', 'outPermille', 'colorPct', 'delayPct'];
       for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(i, ch0[keys[i]]));
+      await sendMidi(encodeExactParam(37, ch0.ampEnabled ? 1 : 0));
       for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(6 + i, ch1[keys[i]]));
-      await sendMidi(encodeExactParam(12, cab));
+      await sendMidi(encodeExactParam(38, ch1.ampEnabled ? 1 : 0));
+      await sendMidi(encodeExactParam(12, cabSlot));
+      await sendMidi(encodeExactParam(39, cabEnabled ? 1 : 0));
       await sendMidi(encodeExactParam(13, activeCh));
       await sendMidi(encodeSavePresetNamed(app.selectedPreset, cleanName), `IMPORT_PRESET P${String(app.selectedPreset + 1).padStart(2, '0')}`);
     } catch (err) {
@@ -1022,6 +1205,123 @@ function wireEvents() {
   $('btnShowNamSlots').onclick = () => { app.slotTab = 'nam'; renderModelsTab(); };
   $('btnShowIrSlots').onclick = () => { app.slotTab = 'ir'; renderModelsTab(); };
   $('btnReloadSlots').onclick = reloadModelSlots;
+  $('btnResetNamColors').onclick = async () => {
+    app.state.namColor = [...DEFAULT_SLOT_COLORS];
+    renderAll();
+    await sendMidi(encodeSetNamColor(0x7f), 'RESET_NAM_COLORS');
+  };
+
+  $('bundledNamSelect').onchange = () => {
+    const item = app.bundledManifest?.nam?.find((m) => m.id === $('bundledNamSelect').value);
+    if (item && item.defaultSlot != null) $('bundledNamSlot').value = String(item.defaultSlot);
+  };
+  $('bundledIrSelect').onchange = () => {
+    const item = app.bundledManifest?.ir?.find((m) => m.id === $('bundledIrSelect').value);
+    if (item && item.defaultSlot != null) $('bundledIrSlot').value = String(item.defaultSlot);
+  };
+  $('bundledPlacementMode').onchange = () => {
+    const isRange = $('bundledPlacementMode').value === 'range';
+    $('bundledNamStart').disabled = !isRange;
+    $('bundledIrStart').disabled = !isRange;
+  };
+  $('bundledPlacementMode').dispatchEvent(new Event('change'));
+
+  const runBundledUploads = async (jobs) => {
+    if (!app.bridge || app.bundledBusy || !jobs.length) return;
+    const overwrites = jobs.filter((j) => {
+      const list = j.kind === ModelKind.NAM ? app.namSlots : app.irSlots;
+      return list[j.slot]?.used;
+    });
+    if (overwrites.length) {
+      const desc = overwrites
+        .map((j) => {
+          const bank = j.kind === ModelKind.NAM ? 'NAM' : 'IR';
+          const list = j.kind === ModelKind.NAM ? app.namSlots : app.irSlots;
+          return `${bank} Slot ${j.slot + 1} (${list[j.slot].name || t('models.unnamed')}) ← ${j.item.name}`;
+        })
+        .join('\n');
+      if (!confirm(t('models.bundledConfirmOverwrite', { list: desc }))) return;
+    }
+
+    app.bundledBusy = true;
+    const prog = $('bundledProgress');
+    const stBox = $('bundledStatus');
+    prog.classList.remove('hidden');
+    stBox.classList.remove('hidden');
+    stBox.classList.remove('warn');
+    try {
+      for (let i = 0; i < jobs.length; i++) {
+        const j = jobs[i];
+        stBox.textContent = t('models.bundledInstalling', {
+          done: i + 1, total: jobs.length, name: j.item.name, slot: j.slot + 1,
+        });
+        const resp = await fetch(j.item.file);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} (${j.item.file})`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        await app.bridge.uploadModel(j.kind, j.slot, j.item.name, bytes, (p) => {
+          prog.value = (i + p) / jobs.length;
+        });
+      }
+      await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
+      await reloadModelSlots();
+      stBox.textContent = t('models.bundledDone', { count: jobs.length });
+      prog.value = 1;
+    } catch (e) {
+      stBox.classList.add('warn');
+      stBox.textContent = t('models.bundledFail', { msg: e.message });
+    } finally {
+      app.bundledBusy = false;
+      setTimeout(() => prog.classList.add('hidden'), 800);
+    }
+  };
+
+  $('btnInstallOneNam').onclick = () => {
+    const item = app.bundledManifest?.nam?.find((m) => m.id === $('bundledNamSelect').value);
+    if (!item) return;
+    runBundledUploads([{ kind: ModelKind.NAM, slot: Number($('bundledNamSlot').value), item }]);
+  };
+  $('btnInstallOneIr').onclick = () => {
+    const item = app.bundledManifest?.ir?.find((m) => m.id === $('bundledIrSelect').value);
+    if (!item) return;
+    runBundledUploads([{ kind: ModelKind.IR, slot: Number($('bundledIrSlot').value), item }]);
+  };
+
+  const planBatchJobs = (doNam, doIr) => {
+    const m = app.bundledManifest;
+    if (!m) return null;
+    const mode = $('bundledPlacementMode').value;
+    const jobs = [];
+    const pickSlots = (items, kind, slotList, startSlot) => {
+      if (!items?.length) return true;
+      if (mode === 'empty') {
+        const empty = slotList.filter((s) => !s.used).map((s) => s.slot);
+        if (empty.length < items.length) {
+          alert(t('models.bundledNotEnoughEmpty', { need: items.length, avail: empty.length }));
+          return false;
+        }
+        items.forEach((item, i) => jobs.push({ kind, slot: empty[i], item }));
+      } else {
+        items.forEach((item, i) => jobs.push({ kind, slot: startSlot + i, item }));
+      }
+      return true;
+    };
+    if (doNam && !pickSlots(m.nam, ModelKind.NAM, app.namSlots, Number($('bundledNamStart').value))) return null;
+    if (doIr && !pickSlots(m.ir, ModelKind.IR, app.irSlots, Number($('bundledIrStart').value))) return null;
+    return jobs;
+  };
+
+  $('btnInstallAllNams').onclick = () => {
+    const jobs = planBatchJobs(true, false);
+    if (jobs) runBundledUploads(jobs);
+  };
+  $('btnInstallAllIrs').onclick = () => {
+    const jobs = planBatchJobs(false, true);
+    if (jobs) runBundledUploads(jobs);
+  };
+  $('btnInstallAllPack').onclick = () => {
+    const jobs = planBatchJobs(true, true);
+    if (jobs) runBundledUploads(jobs);
+  };
 
   // ドロップ＆ファイル選択 (NAM / IR)
   const setupDrop = (zoneId, inputId, cb) => {
@@ -1042,8 +1342,12 @@ function wireEvents() {
     prog.classList.remove('hidden'); prog.value = 0;
     try {
       await app.bridge.uploadModel(ModelKind.NAM, slot, name, app.stagedNam.bytes, (p) => { prog.value = p; });
-      const assign = Number($('namAssignFrame').value);
-      if (assign >= 0) await sendMidi(encodeSetSlotMap(0, assign, slot), `ASSIGN AMP[${assign}]=${slot}`);
+      if ($('namSelectAfter')?.checked) {
+        const ch = app.state.activeCh & 1;
+        app.state.ch[ch].amp = slot;
+        app.state.ch[ch].ampEnabled = true;
+        await sendMidi(encodeExactParam(ch * 6, slot), `SELECT CH${ch ? 'B' : 'A'} AMP_SLOT=${slot}`);
+      }
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
       alert(t('models.namUploadOk', { slot: slot + 1, name }));
@@ -1093,8 +1397,11 @@ function wireEvents() {
     try {
       const bin = encodeIrToBin(app.stagedIrMatched.samples);
       await app.bridge.uploadModel(ModelKind.IR, slot, name, bin, (p) => { prog.value = p; });
-      const assign = Number($('irAssignFrame').value);
-      if (assign >= 0) await sendMidi(encodeSetSlotMap(1, assign, slot), `ASSIGN CAB[${assign}]=${slot}`);
+      if ($('irSelectAfter')?.checked) {
+        app.state.cabSlot = slot;
+        app.state.cabEnabled = true;
+        await sendMidi(encodeExactParam(12, slot), `SELECT CAB_SLOT=${slot}`);
+      }
       await sendMidi(encodeRescanModels(), 'RESCAN_MODELS');
       await reloadModelSlots();
       alert(t('models.irUploadOk', { slot: slot + 1, name }));
@@ -1135,10 +1442,32 @@ function applyLanguage(lang = getLang()) {
 }
 
 // 初期化
+async function loadBundledManifest() {
+  try {
+    const resp = await fetch('assets/models/manifest.json');
+    if (!resp.ok) return;
+    const m = await resp.json();
+    app.bundledManifest = m;
+    const namSel = $('bundledNamSelect');
+    const irSel = $('bundledIrSelect');
+    if (namSel && Array.isArray(m.nam)) {
+      namSel.innerHTML = '';
+      m.nam.forEach((it) => namSel.add(new Option(`${it.name} (Default S${it.defaultSlot + 1})`, it.id)));
+      if (m.nam[0]?.defaultSlot != null) $('bundledNamSlot').value = String(m.nam[0].defaultSlot);
+    }
+    if (irSel && Array.isArray(m.ir)) {
+      irSel.innerHTML = '';
+      m.ir.forEach((it) => irSel.add(new Option(`${it.name} (Default S${it.defaultSlot + 1})`, it.id)));
+      if (m.ir[0]?.defaultSlot != null) $('bundledIrSlot').value = String(m.ir[0].defaultSlot);
+    }
+  } catch {}
+}
+
 buildStaticControls();
 wireEvents();
 applyLanguage(getLang());
 refreshUsbPorts();
+loadBundledManifest();
 if (new URLSearchParams(location.search).get('demo') === '1') {
   attachTransport(openDemoTransport({ onMessage: handleIncomingMidi }));
 }

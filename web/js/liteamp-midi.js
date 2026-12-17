@@ -2,17 +2,52 @@
 
 export const LITEAMP_SYSEX_HEAD = [0xf0, 0x7d, 0x4c, 0x41]; // 7D 'L' 'A'
 
-export const DEFAULT_AMP_PALETTE = [
-  { id: 0, defaultName: 'BuzzHigain',   color: '#D3A34A' },
-  { id: 1, defaultName: 'GreatBasspre', color: '#FFE04D' },
-  { id: 2, defaultName: 'JetDrive',     color: '#3F9CFF' },
-  { id: 3, defaultName: 'JuiceFuzz',    color: '#FF8A22' },
-  { id: 4, defaultName: 'JuiceHigain',  color: '#FF8A22' },
-  { id: 5, defaultName: 'SonicDrive',   color: '#FF4055' },
-  { id: 6, defaultName: 'VirtualFuzz',  color: '#28E0A5' },
+export const SLOT_COLOR_PALETTE = [
+  { id: 0, key: 'red',    name: 'RED',    hex: '#FF4055' },
+  { id: 1, key: 'blue',   name: 'BLUE',   hex: '#3F9CFF' },
+  { id: 2, key: 'green',  name: 'GREEN',  hex: '#28E08C' },
+  { id: 3, key: 'yellow', name: 'YELLOW', hex: '#FFDC3A' },
+  { id: 4, key: 'purple', name: 'PURPLE', hex: '#B86BFF' },
 ];
 
-export const DEFAULT_CAB_NAMES = ['Rock', 'Straight', 'Vintage', 'OFF'];
+export const ACCENT_CHOICES = [
+  { id: 0, key: 'auto', name: 'AUTO', hex: null },
+  ...SLOT_COLOR_PALETTE.map((c) => ({ id: c.id + 1, key: c.key, name: c.name, hex: c.hex })),
+];
+
+export const DEFAULT_SLOT_COLORS = [
+  0, 2, 4, 1, 3,
+  4, 1, 0, 3, 2,
+  1, 3, 2, 4, 0,
+  3, 0, 4, 2, 1,
+  2, 4, 1, 0, 3,
+  1, 3, 0, 2, 4,
+];
+
+export function effectiveAmpId(cp) {
+  return cp?.ampEnabled ? Math.max(0, Math.min(29, cp.amp ?? 28)) : 30;
+}
+
+export function isSameAmpChB(state) {
+  if (!state) return false;
+  return (state.activeCh & 1) === 1 &&
+    (state.chColor?.[1] ?? 0) === 0 &&
+    effectiveAmpId(state.ch?.[0]) === effectiveAmpId(state.ch?.[1]);
+}
+
+export function resolveChannelColor(state, ch = state?.activeCh ?? 0) {
+  const c = ch & 1;
+  const explicit = state?.chColor?.[c] ?? 0;
+  if (explicit >= 1 && explicit <= 5) {
+    return SLOT_COLOR_PALETTE[explicit - 1];
+  }
+  if (c === 1 && effectiveAmpId(state?.ch?.[0]) === effectiveAmpId(state?.ch?.[1])) {
+    return { id: -1, key: 'white', name: 'WHITE', hex: '#FFFFFF' };
+  }
+  const slot = Math.max(0, Math.min(29, state?.ch?.[c]?.amp ?? 28));
+  const ci = (state?.namColor?.[slot] ?? DEFAULT_SLOT_COLORS[slot]) % 5;
+  return SLOT_COLOR_PALETTE[ci];
+}
 
 export const EQ_FIELDS = [
   { key: 'lowHz',   band: 'LOW',   label: 'Low Freq',   unit: 'Hz', min: 20,   max: 500,   def: 120,  cc: 51, exactId: 17, log: true },
@@ -38,10 +73,16 @@ export const CC = Object.freeze({
   PRESET_LOAD: 17,
   PRESET_SAVE: 18,
   MIDI_THRU: 19,
-  // Active CH (20..25), CH A (30..35), CH B (40..45)
+  // Active CH (20..26), CAB ON/OFF (27), CH Color (28..29), CH A (30..36), CH B (40..46)
   CH_ACTIVE_BASE: 20,
+  AMP_EN_ACTIVE: 26,
+  CAB_EN: 27,
+  CH_A_COLOR: 28,
+  CH_B_COLOR: 29,
   CH_A_BASE: 30,
+  AMP_EN_A: 36,
   CH_B_BASE: 40,
+  AMP_EN_B: 46,
   EQ_ENABLE: 50,
   EQ_FIELD_BASE: 51,
   // Legacy aliases
@@ -144,8 +185,14 @@ export function stepChannelParam(spec, curVal, dir) {
 
 function mapCcToChannelParam(chObj, subIdx, val) {
   const v = Math.max(0, Math.min(127, val | 0));
-  if (subIdx === 0) chObj.amp = Math.min(6, v);
-  else if (subIdx === 1) chObj.gateTenths = v === 0 ? 0 : Math.round((v * 800) / 127);
+  if (subIdx === 0) {
+    if (v >= 30) {
+      chObj.ampEnabled = false;
+    } else {
+      chObj.amp = v;
+      chObj.ampEnabled = true;
+    }
+  } else if (subIdx === 1) chObj.gateTenths = v === 0 ? 0 : Math.round((v * 800) / 127);
   else if (subIdx === 2) chObj.inputTenths = v === 85 ? 0 : Math.round((v * 360) / 127) - 240;
   else if (subIdx === 3) chObj.outPermille = v === 102 ? 800 : Math.round((v * 1000) / 127);
   else if (subIdx === 4) chObj.colorPct = v === 64 ? 0 : Math.round((v * 200) / 127) - 100;
@@ -163,8 +210,13 @@ export function applyIncomingStandardMidi(state, bytes) {
       state.activeCh = d1;
       return true;
     }
-    if (d1 >= 2 && d1 <= 8) {
+    if (d1 >= 2 && d1 <= 31) {
       state.ch[state.activeCh & 1].amp = d1 - 2;
+      state.ch[state.activeCh & 1].ampEnabled = true;
+      return true;
+    }
+    if (d1 === 32) {
+      state.ch[state.activeCh & 1].ampEnabled = false;
       return true;
     }
     return false;
@@ -172,14 +224,23 @@ export function applyIncomingStandardMidi(state, bytes) {
   if (status !== 0xb0 || bytes.length < 3) return false;
 
   if (d1 === 10 || d1 === 64 || d1 === 80) state.activeCh = d2 >= 64 ? 1 : 0;
-  else if (d1 === 11) state.cab = Math.min(3, d2);
-  else if (d1 === 12) state.muted = d2 >= 64;
+  else if (d1 === 11) {
+    if (d2 >= 30) state.cabEnabled = false;
+    else { state.cabSlot = d2; state.cabEnabled = true; }
+  } else if (d1 === 12) state.muted = d2 >= 64;
   else if (d1 === 13) state.configBypass = d2 >= 64;
   else if (d1 === 15) {
     const src = d2 < 64 ? 0 : 1;
     state.ch[src ^ 1] = { ...state.ch[src] };
   } else if (d1 === 17 || d1 === 18) state.activePreset = d2 & 0x0f;
   else if (d1 === 19) state.midiThru = d2 >= 64;
+  else if (d1 === 26) state.ch[state.activeCh & 1].ampEnabled = d2 >= 64;
+  else if (d1 === 27) state.cabEnabled = d2 >= 64;
+  else if (d1 === 28 || d1 === 29) {
+    if (!state.chColor) state.chColor = [0, 0];
+    state.chColor[d1 - 28] = d2 <= 5 ? d2 : 0;
+  } else if (d1 === 36) state.ch[0].ampEnabled = d2 >= 64;
+  else if (d1 === 46) state.ch[1].ampEnabled = d2 >= 64;
   else if (d1 >= 20 && d1 <= 25) mapCcToChannelParam(state.ch[state.activeCh & 1], d1 - 20, d2);
   else if (d1 >= 30 && d1 <= 35) mapCcToChannelParam(state.ch[0], d1 - 30, d2);
   else if (d1 >= 40 && d1 <= 45) mapCcToChannelParam(state.ch[1], d1 - 40, d2);
@@ -267,6 +328,13 @@ export function encodeDeletePreset(idx) {
   return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x09, idx & 0x0f, 0xf7]);
 }
 
+export function encodeSetNamColor(slot, colorIdx = 0) {
+  if (slot === 0x7f) {
+    return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x0a, 0x7f, 0xf7]);
+  }
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x0a, slot & 0x1f, colorIdx & 0x0f, 0xf7]);
+}
+
 export function encodeCC(cc, val, channel = 0) {
   const ch = channel >= 1 && channel <= 16 ? (channel - 1) : 0;
   return Uint8Array.from([0xb0 | ch, cc & 0x7f, Math.max(0, Math.min(127, Math.round(val)))]);
@@ -289,13 +357,18 @@ export function decodeLiteAmpSysEx(bytes) {
         if (c === 0) break;
         if (c >= 0x20 && c <= 0x7e) name += String.fromCharCode(c);
       }
+      const flags = raw[off];
+      const v3Like = (flags & 0x0e) !== 0 || raw[off + 2] >= 4 || raw[off + 3] >= 7;
       slots.push({
         index: i,
-        valid: raw[off] !== 0,
+        valid: (flags & 1) !== 0,
+        cabEnabled: v3Like ? (flags & 2) !== 0 : raw[off + 2] < 3,
+        ch0AmpEnabled: v3Like ? (flags & 4) !== 0 : true,
+        ch1AmpEnabled: v3Like ? (flags & 8) !== 0 : true,
         activeCh: raw[off + 1] & 1,
-        cab: raw[off + 2],
-        ch0Amp: raw[off + 3] & 0x0f,
-        ch1Amp: (raw[off + 3] >> 4) & 0x0f,
+        cabSlot: v3Like ? raw[off + 2] : (27 + Math.min(2, raw[off + 2])),
+        ch0Amp: v3Like ? raw[off + 3] : (raw[off + 3] & 0x0f),
+        ch1Amp: v3Like ? ((raw[off + 1] >> 1) & 0x1f) : ((raw[off + 3] >> 4) & 0x0f),
         name: name || `PRESET ${String(i + 1).padStart(2, '0')}`,
       });
     }
@@ -304,15 +377,83 @@ export function decodeLiteAmpSysEx(bytes) {
   if (cmd !== 0x11) return null;
 
   const raw = unpack7(bytes.subarray(5, bytes.length - 1));
-  if (raw.length < 70 || (raw[0] !== 1 && raw[0] !== 2)) return null;
+  if (raw.length < 70 || (raw[0] !== 1 && raw[0] !== 2 && raw[0] !== 3)) return null;
   const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const flags = raw[1];
   const bfList = [64, 128, 256];
 
+  if (raw[0] === 3) {
+    if (raw.length < 91) return null;
+    const f3 = raw[3];
+    const readChV3 = (off, enBit) => ({
+      amp: raw[off],
+      ampEnabled: (f3 & enBit) !== 0,
+      gateTenths: dv.getUint16(off + 1, true),
+      inputTenths: dv.getInt16(off + 3, true),
+      outPermille: dv.getUint16(off + 5, true),
+      colorPct: raw[off + 7] - 100,
+      delayPct: raw[off + 8],
+    });
+    const eq = [];
+    for (let i = 0; i < 10; i++) eq.push(dv.getInt16(30 + i * 2, true));
+    const recRaw = dv.getUint16(28, true);
+    const namColor = [];
+    for (let i = 0; i < 15; i++) {
+      namColor.push((raw[76 + i] & 0x0f) % 5);
+      namColor.push(((raw[76 + i] >> 4) & 0x0f) % 5);
+    }
+    return {
+      type: 'state',
+      activeCh: flags & 1,
+      muted: (flags & 0x02) !== 0,
+      configBypass: (flags & 0x04) !== 0,
+      eqEnabled: (flags & 0x08) !== 0,
+      sharedPre: (flags & 0x10) !== 0,
+      graphReady: (flags & 0x20) !== 0,
+      inMenu: (flags & 0x40) !== 0,
+      midiThru: (flags & 0x80) !== 0,
+      cabSlot: raw[2],
+      cabEnabled: (f3 & 0x04) !== 0,
+      blockFrames: bfList[f3 & 0x03] ?? 64,
+      inLevel: raw[4],
+      outLevel: raw[5],
+      cpuPct: raw[6],
+      matchPhase: raw[7] & 0x0f,
+      matchTargetCh: (raw[7] >> 4) & 1,
+      matchTrimActive: (raw[7] & 0x20) !== 0,
+      matchRecValid: (raw[7] & 0x40) !== 0,
+      matchRecPermille: recRaw <= 1000 ? recRaw : null,
+      activePreset: raw[17] & 0x0f,
+      ch: [readChV3(8, 0x08), readChV3(18, 0x10)],
+      eq,
+      namUsedMask: dv.getUint32(50, true),
+      irUsedMask: dv.getUint32(54, true),
+      chColor: [raw[58], raw[59]],
+      namColor,
+      global: {
+        volume: raw[60],
+        bypass: raw[61] !== 0,
+        inputGain: raw[62] - 20,
+        loopback: raw[63] !== 0,
+        usbVolume: raw[64],
+        btEnable: raw[65] !== 0,
+        btVolume: raw[66],
+        midiChannel: raw[67],
+        blockFrames: bfList[raw[68]] ?? 64,
+      },
+      globalEq: {
+        enabled: raw[69] !== 0,
+        bands: Array.from(raw.subarray(70, 75), (v) => v - 30),
+        level: raw[75] - 24,
+      },
+    };
+  }
+
   if (raw[0] === 2) {
     if (raw.length < 76) return null;
     const readChV2 = (off) => ({
-      amp: raw[off],
+      amp: 23 + raw[off],
+      ampEnabled: true,
       gateTenths: dv.getUint16(off + 1, true),
       inputTenths: dv.getInt16(off + 3, true),
       outPermille: dv.getUint16(off + 5, true),
@@ -332,7 +473,8 @@ export function decodeLiteAmpSysEx(bytes) {
       graphReady: (flags & 0x20) !== 0,
       inMenu: (flags & 0x40) !== 0,
       midiThru: (flags & 0x80) !== 0,
-      cab: raw[2],
+      cabSlot: raw[2] < 3 ? (27 + raw[2]) : 28,
+      cabEnabled: raw[2] < 3,
       blockFrames: bfList[raw[3]] ?? 64,
       inLevel: raw[4],
       outLevel: raw[5],
@@ -345,8 +487,10 @@ export function decodeLiteAmpSysEx(bytes) {
       activePreset: raw[17] & 0x0f,
       ch: [readChV2(8), readChV2(18)],
       eq,
-      ampSlots: Array.from(raw.subarray(50, 57)),
-      cabSlots: Array.from(raw.subarray(57, 60)),
+      namUsedMask: 0,
+      irUsedMask: 0,
+      chColor: [0, 0],
+      namColor: [...DEFAULT_SLOT_COLORS],
       global: {
         volume: raw[60],
         bypass: raw[61] !== 0,
@@ -367,7 +511,8 @@ export function decodeLiteAmpSysEx(bytes) {
   }
 
   const readCh = (off) => ({
-    amp: raw[off],
+    amp: 23 + raw[off],
+    ampEnabled: true,
     gateTenths: dv.getUint16(off + 1, true),
     inputTenths: (raw[off + 3] - 48) * 5,
     outPermille: raw[off + 4] * 10,
@@ -388,7 +533,8 @@ export function decodeLiteAmpSysEx(bytes) {
     graphReady: (flags & 0x20) !== 0,
     inMenu: (flags & 0x40) !== 0,
     midiThru: false,
-    cab: raw[2],
+    cabSlot: raw[2] < 3 ? (27 + raw[2]) : 28,
+    cabEnabled: raw[2] < 3,
     blockFrames: bfList[raw[3]] ?? 64,
     inLevel: raw[4],
     outLevel: raw[5],
@@ -401,8 +547,10 @@ export function decodeLiteAmpSysEx(bytes) {
     activePreset: raw[15] & 0x0f,
     ch: [readCh(8), readCh(16)],
     eq,
-    ampSlots: Array.from(raw.subarray(44, 51)),
-    cabSlots: Array.from(raw.subarray(51, 54)),
+    namUsedMask: 0,
+    irUsedMask: 0,
+    chColor: [0, 0],
+    namColor: [...DEFAULT_SLOT_COLORS],
     global: {
       volume: raw[54],
       bypass: raw[55] !== 0,

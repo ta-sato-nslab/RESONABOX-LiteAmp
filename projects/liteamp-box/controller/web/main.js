@@ -1,30 +1,24 @@
-import { CH_KNOB_SPECS, DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES } from '../shared/protocol.js';
+import { CH_KNOB_SPECS } from '../shared/protocol.js';
 import { LiteAmpState } from '../shared/state.js';
 import {
-  bindConnection, buildEqBandControls, createChannelKnobRow, matchStatusText,
-  syncChannelKnobRow, syncEqInputs, syncPresetSelect,
+  bindConnection, buildEqBandControls, createChannelKnobRow, fillColorSelect, matchStatusText,
+  syncChannelKnobRow, syncEqInputs, syncPresetSelect, syncSlotSelect,
 } from '../shared/ui-helpers.js';
 
 const $ = (id) => document.getElementById(id);
 const statusEl = $('status');
 const state = new LiteAmpState({ onToast: (msg) => { statusEl.textContent = msg; } });
 
-const chViews = [0, 1].map((ch) => ({ ch, ampButtons: [], knobs: [] }));
-const cabButtons = [];
+const chViews = [0, 1].map((ch) => ({ ch, knobs: [] }));
 let eqInputs = [];
 
 function initStatic() {
   chViews.forEach((cv) => {
-    const ampGrid = $(`ampGrid${cv.ch}`);
-    DEFAULT_AMP_PALETTE.forEach((amp, i) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'chip';
-      btn.style.setProperty('--chip-color', amp.color);
-      btn.innerHTML = `<span class="chip-swatch"></span><span class="chip-label">${amp.defaultName}</span>`;
-      btn.addEventListener('click', () => state.setChannelParam(cv.ch, 0, 'amp', i, true));
-      ampGrid.appendChild(btn);
-      cv.ampButtons.push(btn);
+    $(`btnAmpOn${cv.ch}`).addEventListener('click', () => {
+      state.setAmpEnabled(cv.ch, !state.state.ch[cv.ch].ampEnabled);
+    });
+    $(`ampSelect${cv.ch}`).addEventListener('change', (e) => {
+      state.setAmpSlot(cv.ch, Number(e.target.value));
     });
 
     const wrap = $(`knobs${cv.ch}`);
@@ -35,15 +29,13 @@ function initStatic() {
     });
   });
 
-  const cabGrid = $('cabGrid');
-  DEFAULT_CAB_NAMES.forEach((name, i) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip';
-    btn.innerHTML = `<span class="chip-label">${name}</span>`;
-    btn.addEventListener('click', () => state.setCab(i));
-    cabGrid.appendChild(btn);
-    cabButtons.push(btn);
+  $('btnCabOn').addEventListener('click', () => state.setCabEnabled(!state.state.cabEnabled));
+  $('cabSelect').addEventListener('change', (e) => state.setCab(Number(e.target.value)));
+
+  [0, 1].forEach((ch) => {
+    const sel = $(`chColor${ch}`);
+    fillColorSelect(sel);
+    sel.addEventListener('change', () => state.setChColor(ch, Number(sel.value)));
   });
 
   eqInputs = buildEqBandControls($('eqList'), state);
@@ -111,25 +103,33 @@ function render() {
     const chAccent = state.accentColor(cv.ch);
     card.classList.toggle('is-active', active);
     card.style.setProperty('--ch-accent', chAccent);
+    const sameWhite = cv.ch === 1 && (st.chColor?.[1] ?? 0) === 0 &&
+      (st.ch[0]?.ampEnabled ? st.ch[0].amp : 30) === (st.ch[1]?.ampEnabled ? st.ch[1].amp : 30);
     $(`badgeCh${cv.ch}`).textContent = active
-      ? (cv.ch === 1 && st.ch[0]?.amp === st.ch[1]?.amp ? 'ACTIVE (WHITE)' : 'ACTIVE')
+      ? (sameWhite ? 'ACTIVE (WHITE)' : 'ACTIVE')
       : 'STANDBY';
-    cv.ampButtons.forEach((btn, i) => {
-      btn.disabled = !on;
-      btn.classList.toggle('active', cp.amp === i);
-      btn.style.setProperty(
-        '--chip-color',
-        cv.ch === 1 && st.ch[0]?.amp === st.ch[1]?.amp && cp.amp === i ? '#ffffff' : DEFAULT_AMP_PALETTE[i].color,
-      );
-    });
+    const ampBtn = $(`btnAmpOn${cv.ch}`);
+    ampBtn.disabled = !on;
+    ampBtn.textContent = cp.ampEnabled ? 'AMP: ON' : 'AMP: OFF';
+    ampBtn.classList.toggle('active', !!cp.ampEnabled);
+    ampBtn.classList.toggle('off-state', !cp.ampEnabled);
+    syncSlotSelect($(`ampSelect${cv.ch}`), state.namSlots, cp.amp, on);
     cv.knobs.forEach((item) => {
       syncChannelKnobRow(item, cp[item.spec.key], on);
     });
   });
 
-  cabButtons.forEach((btn, i) => {
-    btn.disabled = !on;
-    btn.classList.toggle('active', st.cab === i);
+  const cabBtn = $('btnCabOn');
+  cabBtn.disabled = !on;
+  cabBtn.textContent = st.cabEnabled ? 'CAB: ON' : 'CAB: OFF';
+  cabBtn.classList.toggle('active', !!st.cabEnabled);
+  cabBtn.classList.toggle('off-state', !st.cabEnabled);
+  syncSlotSelect($('cabSelect'), state.irSlots, st.cabSlot, on);
+
+  [0, 1].forEach((ch) => {
+    const sel = $(`chColor${ch}`);
+    sel.disabled = !on;
+    sel.value = String(st.chColor?.[ch] ?? 0);
   });
 
   const sel = $('presetSelect');

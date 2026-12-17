@@ -11,11 +11,12 @@
 
 ## 2. Program Change (PC) アサイン
 
-| PC 番号 | 動作 | 備考 |
+| `PC 番号` | 動作 | 備考 |
 |---:|---|---|
 | `0` | CH A に切り替え | オートゲインマッチ測定中は無視 |
 | `1` | CH B に切り替え | オートゲインマッチ測定中は無視 |
-| `2`〜`8` | アクティブ CH の AMP 枠 `1`〜`7` を選択 | `2`→枠1、`8`→枠7 |
+| `2`〜`31` | アクティブ CH の NAM スロット `1`〜`30` を選択（AMP ON） | `2`→Slot 1、`31`→Slot 30 |
+| `32` | アクティブ CH の AMP を OFF | スロット番号は保持 |
 
 ## 3. Control Change (CC) アサイン
 
@@ -23,7 +24,7 @@
 | CC# | パラメータ | 値域とマッピング | 備考 |
 |---:|---|---|---|
 | `10` | Active CH | `0..63`=CH A / `64..127`=CH B | `CC 64` / `CC 80` と互換 |
-| `11` | Shared Cab | `0..2`=CAB 枠1〜3 / `3..127`=OFF | A/B 共通 |
+| `11` | Shared Cab | `0..29`=IR スロット `1..30` (CAB ON) / `30..127`=CAB OFF | A/B 共通（OFF 時はスロット保持） |
 | `12` | Output Mute | `0..63`=解除 / `64..127`=MUTE | 状態指定 |
 | `13` | Config Bypass | `0..63`=OFF / `64..127`=DRY BYPASS | |
 | `14` | Persistent Save | `64..127` で現在状態を本体フラッシュへ保存 | |
@@ -32,20 +33,24 @@
 | `17` | Preset Load | `0..15` でプリセット `P01..P16` を呼出（2ch + Cab + ActiveCH のみ） | 空スロット・Gain Match中は無視 |
 | `18` | Preset Save | `0..15` で現在トーンを `P01..P16` へ保存（既存名維持/未命名時デフォルト） | |
 | `19` | MIDI Thru | `0..63`=OFF / `64..127`=ON | 非 SysEx メッセージを他ポートへ透過転送 |
+| `26` / `36` / `46` | AMP ON/OFF | `0..63`=OFF / `64..127`=ON | `26`: Active CH, `36`: CH A, `46`: CH B |
+| `27` | Shared CAB ON/OFF | `0..63`=OFF / `64..127`=ON | A/B 共通 Cab バイパス |
+| `28` / `29` | CH A / B アクセント色 | `0`=AUTO, `1`=RED, `2`=BLUE, `3`=GREEN, `4`=YELLOW, `5`=PURPLE | `28`: CH A, `29`: CH B（明示設定は同モデル白色より優先） |
 | `64`, `80` | Active CH (互換) | `0..63`=CH A / `64..127`=CH B | `CC 10` の別名 |
 | `81` | Mute トグル (互換) | `64..127` でトグル | |
 | `102` | 全状態 SysEx 要求 | 任意の値で `STATE_SNAPSHOT (0x11)` を返信 | 双方向同期開始 |
 
-### 3-2. チャンネル別パラメータ（Active CH: `20..25` / CH A 固定: `30..35` / CH B 固定: `40..45`）
+### 3-2. チャンネル別パラメータ（Active CH: `20..26` / CH A 固定: `30..36` / CH B 固定: `40..46`）
 
 | オフセット | Active CH | CH A | CH B | 項目 | 値域マッピング |
 |---:|---:|---:|---:|---|---|
-| `+0` | `20` | `30` | `40` | AMP 枠選択 | `0..6` (枠1〜7、6超は枠7にクランプ) |
+| `+0` | `20` | `30` | `40` | NAM スロット選択 | `0..29`=Slot `1..30` (AMP ON)、`30..127`=AMP OFF（スロット保持） |
 | `+1` | `21` | `31` | `41` | Noise Gate | `0`=OFF、`1..127` → `-79..-0 dB` (`gate_tenths 0..800`) |
 | `+2` | `22` | `32` | `42` | Input Gain | `0..127` → `-24.0..+12.0 dB` (`val=85` が `0.0 dB`) |
 | `+3` | `23` | `33` | `43` | Output Level | `0..127` → OutputTaper `0..1000` permille (`val=102` が `0.0 dB`) |
 | `+4` | `24` | `34` | `44` | Color | `0..127` → `-100..+100%` (`val=64` が `OFF (0%)`) |
 | `+5` | `25` | `35` | `45` | Analog Delay | `0..127` → `0..100%` (`val=0` が `OFF`) |
+| `+6` | `26` | `36` | `46` | AMP ON/OFF | `0..63`=OFF / `64..127`=ON |
 
 ### 3-3. Post 4-Band EQ (`50..60`, A/B 共通)
 | CC# | 項目 | 範囲 | マッピング |
@@ -83,24 +88,28 @@
 | Cmd | 方向 | 名称 | ペイロードと動作 |
 |---:|---|---|---|
 | `0x01` | Host → Box | `GET_STATE` | 空。`0x11` で全状態を返送し、双方向自動プッシュ同期を有効化 |
-| `0x02` | Host → Box | `SET_SLOT_MAP` | `[kind(0:NAM/1:IR), frame_idx, slot(0..29)]` で枠と実機スロットの紐付けを変更し即反映 |
+| `0x02` | Host → Box | `SET_SLOT_MAP` *(非推奨)* | 30スロット直接選択への移行に伴い互換維持（`0x11` 返信のみ） |
 | `0x03` | Host → Box | `SET_EXACT_PARAM` | `[target_id, lo7, hi7]` (14-bit 符号付き整数)。量子化誤差ゼロの精密設定 |
 | `0x04` | Host → Box | `SET_GLOBAL_EQ` | `pack7([enabled, b0..b4(+30), level(+24), persist])` で本体 5-Band EQ を変更 |
 | `0x05` | Host → Box | `RESCAN_MODELS` | モデル再スキャン＋音声エンジン再構築＋`0x11` 返信（モデル転送完了後に呼ぶ） |
 | `0x06` | Host → Box | `GET_PRESETS` | 空。`0x12` (`PRESET_LIST`) で全 16 プリセット一覧を返送 |
 | `0x07` | Host → Box | `SAVE_PRESET_NAMED` | `[idx(0..15), ascii...]`（最大12文字）。現在 2ch+Cab+ActiveCH を保存し `0x11` と `0x12` を返信 |
-| `0x08` | Host → Box | `LOAD_PRESET` | `[idx(0..15)]`。保存済みプリセットを呼び出し `0x11` と `0x12` を返信（EQ/SlotMap は維持） |
+| `0x08` | Host → Box | `LOAD_PRESET` | `[idx(0..15)]`。保存済みプリセットを呼び出し `0x11` と `0x12` を返信（EQ/色設定は維持） |
 | `0x09` | Host → Box | `DELETE_PRESET` | `[idx(0..15)]`。該当スロットを空に初期化し `0x12` を返信 |
-| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(76 bytes)` (protocol v2)。App状態 (`raw[1]` bit7=`midi_thru`)・GainMatch進行 (`raw[7]` bit0..3=phase, bit4=target_ch, bit5=trim_active, bit6=rec_valid, `raw[28..29]`=rec_permille)・`active_preset`(`raw[17]` `0..15`)・CH A/B (`10B/ch`, `input_tenths` & `out_permille`)・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
-| `0x12` | Box → Host | `PRESET_LIST` | `pack7(257 bytes)`。`raw[0]`=`active_preset(0..15)`、以降 16×16B (`[valid, active_ch, cab, ch0_amp|(ch1_amp<<4), name[12]]`) |
+| `0x0A` | Host → Box | `SET_NAM_COLOR` | `[slot(0..29), color(0..4)]` でスロット別デフォルト色を変更、または `[0x7F]` で全 30 スロットを初期値へリセット（フラッシュ保存後 `0x11` 返信） |
+| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(91 bytes)` (protocol v3)。`raw[2]`=`cab_slot`, `raw[3]`=block/cab_en/amp0_en/amp1_en, `raw[50..53]`/`[54..57]`=`nam/ir_used_mask`, `raw[58..59]`=`ch_color[0..1]`, `raw[76..90]`=`nam_color[0..29]` (4-bit packed) 等 |
+| `0x12` | Box → Host | `PRESET_LIST` | `pack7(257 bytes)`。`raw[0]`=`active_preset(0..15)`、以降 16×16B (`[flags(valid|cab_en<<1|amp0_en<<2|amp1_en<<3), active_ch|(ch1_amp<<1), cab_slot, ch0_amp, name[12]]`) |
 
 ### `SET_EXACT_PARAM (0x03)` の `target_id` 一覧
-- `0..5`: CH A (`0:amp, 1:gate_tenths(0..800), 2:input_tenths(-240..120), 3:out_permille(0..1000), 4:color_pct(-100..100), 5:delay_pct(0..100)`)
+- `0..5`: CH A (`0:amp(0..29=ON, 30=OFF), 1:gate_tenths(0..800), 2:input_tenths(-240..120), 3:out_permille(0..1000), 4:color_pct(-100..100), 5:delay_pct(0..100)`)
 - `6..11`: CH B（同順）
-- `12`: Shared Cab (`0..3`) / `13`: Active CH (`0..1`) / `14`: Mute (`0..1`) / `15`: Config Bypass (`0..1`) / `16`: 4-Band EQ Enable (`0..1`)
+- `12`: Shared Cab Slot (`0..29=ON, 30=OFF`) / `13`: Active CH (`0..1`) / `14`: Mute (`0..1`) / `15`: Config Bypass (`0..1`) / `16`: 4-Band EQ Enable (`0..1`)
 - `17..26`: Post 4-Band EQ (`eq[0..9]`, 実値そのまま)
 - `27..35`: Global Settings (`RESONA_SETTING_VOLUME(1)..BLOCK_FRAMES(9)`)
 - `36`: MIDI Thru (`0=OFF, 1=ON`)
+- `37` / `38`: CH A / CH B `amp_enabled` (`0=OFF, 1=ON`)
+- `39`: Shared `cab_enabled` (`0=OFF, 1=ON`)
+- `40` / `41`: `ch_color[0]` / `ch_color[1]` (`0=AUTO, 1=RED, 2=BLUE, 3=GREEN, 4=YELLOW, 5=PURPLE`)
 
 ---
 
@@ -124,9 +133,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File f:\ResonaBox\scripts\start-u
 - **USB MIDI**: 「USB MIDI 接続」をクリック（`Resona Box` ポートを自動選択、システム MIDI 許可を「許可」）。
 - **Bluetooth MIDI (Chrome)**: 本体の Bluetooth が ON の状態で「Bluetooth MIDI (Chrome)」をクリックし、一覧から `Resona Box Midi` を選択してペアリング。
 
-### NAM / IR 入れ替えとブラウザ内ゲインマッチ
-1. **NAM 入れ替え**: `.nam`（48 kHz A2-Lite 1871重み / `SlimmableContainer` 対応）または `.na2l` をドロップするとブラウザ内で即時に `NA2L (7,516 B)` へ変換し、`ResonaBridge` 経由で任意スロットへ直接転送します。
-2. **IR 入れ替え & ゲインマッチ**:
+### 同梱モデル導入・NAM / IR 入れ替えとブラウザ内ゲインマッチ
+1. **同梱 7 NAM / 3 IR のインストール (`web/assets/models/`)**:
+   - リポジトリには変換済みの `.na2l` (7,516 B × 7) および `.bin` (4,096 B × 3) のみを保持しており、Web ユーティリティの「LiteAmp 同梱モデル インストール」カードから **任意スロット上書き（個別）／空きスロット自動配置／開始スロット指定連番上書き（一括）** で実機へ書き込めます。
+2. **カスタム NAM 入れ替え**: `.nam`（48 kHz A2-Lite 1871重み / `SlimmableContainer` 対応）または `.na2l` をドロップするとブラウザ内で即時に `NA2L (7,516 B)` へ変換し、`ResonaBridge` 経由で任意スロットへ直接転送します。
+3. **IR 入れ替え & ゲインマッチ**:
    - `.wav` をドロップするとブラウザ内で 48 kHz モノラル変換＋先頭無音自動トリム＋1024 サンプル切り出しを実行。
    - **基準 IR**（標準 Rock 基準 / 実機任意スロットから直接取得 / ローカル WAV）とのエネルギー差を「ギター帯域 (100Hz–5kHz)」または「広帯域 RMS」で自動算出し、波形と FFT 周波数特性を重ねて確認できます。
-   - そのまま任意スロットへ書き込み、LiteAmp の `CAB枠 1〜3` へ即割り当てできます。
+   - そのまま任意スロットへ書き込み、全 30 スロットから即座に選択できます（NAM スロットごとの 5 色デフォルトカラー設定も同画面の「実機 30 スロット一覧」から変更可能）。

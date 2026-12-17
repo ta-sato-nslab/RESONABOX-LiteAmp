@@ -1,11 +1,10 @@
 // トランスポート層: USB MIDI (Web MIDI API) / Bluetooth MIDI (Chrome Web Bluetooth API) / Demo 仮想実機
 import {
   LITEAMP_SYSEX_HEAD,
+  DEFAULT_SLOT_COLORS,
   decodeLiteAmpSysEx,
   pack7,
   unpack7,
-  DEFAULT_AMP_PALETTE,
-  DEFAULT_CAB_NAMES,
 } from './liteamp-midi.js';
 import { crc32, IR_SAMPLES, TARGET_SR } from './dsp-models.js';
 import { t } from './i18n.js';
@@ -274,27 +273,29 @@ export function openDemoTransport({ onMessage } = {}) {
   };
 
   const slots = { 11: new Array(30).fill(null), 12: new Array(30).fill(null) };
-  DEFAULT_AMP_PALETTE.forEach((a, idx) => { slots[11][23 + idx] = { name: a.defaultName, bytes: synthNa2l(idx + 1) }; });
+  const demoAmpNames = ['BuzzHigain', 'GreatBasspre', 'JetDrive', 'JuiceFuzz', 'JuiceHigain', 'SonicDrive', 'VirtualFuzz'];
+  demoAmpNames.forEach((name, idx) => { slots[11][23 + idx] = { name, bytes: synthNa2l(idx + 1) }; });
   ['Rock', 'Straight', 'Vintage'].forEach((n, idx) => { slots[12][27 + idx] = { name: n, bytes: synthIr(65 + idx * 12, 110 + idx * 35) }; });
   slots[11][0] = { name: 'FND-TwinDemo', bytes: synthNa2l(99) };
   slots[12][0] = { name: '2x12 Demo', bytes: synthIr(70, 140) };
 
   const state = {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false, midiThru: false, sharedPre: true, graphReady: true,
-    cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1, activePreset: 0,
+    cabSlot: 28, cabEnabled: true, blockFrames: 64, matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
+      { amp: 28, ampEnabled: true, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 28, ampEnabled: true, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
-    ampSlots: [23, 24, 25, 26, 27, 28, 29],
-    cabSlots: [27, 28, 29],
+    chColor: [0, 0],
+    namColor: [...DEFAULT_SLOT_COLORS],
     global: { volume: 100, bypass: false, inputGain: 0, loopback: false, usbVolume: 100, btEnable: true, btVolume: 100, midiChannel: 0, blockFrames: 64 },
     globalEq: { enabled: false, bands: [0, 0, 0, 0, 0], level: 0 },
   };
   const presets = Array.from({ length: 16 }, (_, i) => ({
     valid: i === 0,
-    cab: state.cab,
+    cabSlot: state.cabSlot,
+    cabEnabled: state.cabEnabled,
     activeCh: state.activeCh,
     name: i === 0 ? 'INIT' : `PRESET ${String(i + 1).padStart(2, '0')}`,
     ch: state.ch.map((c) => ({ ...c })),
@@ -302,12 +303,13 @@ export function openDemoTransport({ onMessage } = {}) {
   let upload = null;
 
   const buildSnapshot = () => {
-    const raw = new Uint8Array(76);
+    const raw = new Uint8Array(91);
     const dv = new DataView(raw.buffer);
-    raw[0] = 2;
+    raw[0] = 3;
     raw[1] = (state.activeCh & 1) | (state.muted ? 2 : 0) | (state.configBypass ? 4 : 0) | (state.eqEnabled ? 8 : 0) | 0x30 | (state.midiThru ? 0x80 : 0);
-    raw[2] = state.cab;
-    raw[3] = state.blockFrames <= 64 ? 0 : (state.blockFrames <= 128 ? 1 : 2);
+    raw[2] = state.cabSlot;
+    const bfIdx = state.blockFrames <= 64 ? 0 : (state.blockFrames <= 128 ? 1 : 2);
+    raw[3] = bfIdx | (state.cabEnabled ? 0x04 : 0) | (state.ch[0].ampEnabled ? 0x08 : 0) | (state.ch[1].ampEnabled ? 0x10 : 0);
     raw[4] = 4; raw[5] = 5; raw[6] = 74;
     raw[7] = (state.matchPhase & 0x0f) | ((state.matchTargetCh & 1) << 4);
     for (let c = 0; c < 2; c++) {
@@ -322,8 +324,15 @@ export function openDemoTransport({ onMessage } = {}) {
     }
     dv.setUint16(28, 0xffff, true);
     for (let i = 0; i < 10; i++) dv.setInt16(30 + i * 2, state.eq[i], true);
-    state.ampSlots.forEach((v, i) => { raw[50 + i] = v; });
-    state.cabSlots.forEach((v, i) => { raw[57 + i] = v; });
+    let namMask = 0, irMask = 0;
+    for (let i = 0; i < 30; i++) {
+      if (slots[11][i]) namMask |= (1 << i);
+      if (slots[12][i]) irMask |= (1 << i);
+    }
+    dv.setUint32(50, namMask >>> 0, true);
+    dv.setUint32(54, irMask >>> 0, true);
+    raw[58] = state.chColor[0];
+    raw[59] = state.chColor[1];
     raw[60] = state.global.volume;
     raw[61] = state.global.bypass ? 1 : 0;
     raw[62] = state.global.inputGain + 20;
@@ -336,6 +345,11 @@ export function openDemoTransport({ onMessage } = {}) {
     raw[69] = state.globalEq.enabled ? 1 : 0;
     state.globalEq.bands.forEach((v, i) => { raw[70 + i] = v + 30; });
     raw[75] = state.globalEq.level + 24;
+    for (let i = 0; i < 15; i++) {
+      const lo = state.namColor[i * 2] % 5;
+      const hi = state.namColor[i * 2 + 1] % 5;
+      raw[76 + i] = (lo & 0x0f) | ((hi & 0x0f) << 4);
+    }
     return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x11, ...pack7(raw), 0xf7]);
   };
 
@@ -344,10 +358,10 @@ export function openDemoTransport({ onMessage } = {}) {
     raw[0] = state.activePreset & 0x0f;
     presets.forEach((p, i) => {
       const off = 1 + i * 16;
-      raw[off] = p.valid ? 1 : 0;
-      raw[off + 1] = p.activeCh & 1;
-      raw[off + 2] = p.cab;
-      raw[off + 3] = (p.ch[0].amp & 0x0f) | ((p.ch[1].amp & 0x0f) << 4);
+      raw[off] = (p.valid ? 1 : 0) | (p.cabEnabled ? 2 : 0) | (p.ch[0].ampEnabled ? 4 : 0) | (p.ch[1].ampEnabled ? 8 : 0);
+      raw[off + 1] = (p.activeCh & 1) | ((p.ch[1].amp & 0x1f) << 1);
+      raw[off + 2] = p.cabSlot;
+      raw[off + 3] = p.ch[0].amp;
       const clean = String(p.name ?? '').slice(0, 12);
       for (let j = 0; j < clean.length; j++) raw[off + 4 + j] = clean.charCodeAt(j) & 0x7f;
     });
@@ -358,7 +372,8 @@ export function openDemoTransport({ onMessage } = {}) {
     const i = idx & 0x0f;
     const p = presets[i];
     p.valid = true;
-    p.cab = state.cab;
+    p.cabSlot = state.cabSlot;
+    p.cabEnabled = state.cabEnabled;
     p.activeCh = state.activeCh & 1;
     p.ch = state.ch.map((c) => ({ ...c }));
     if (nameBytes && nameBytes.length > 0) {
@@ -376,7 +391,8 @@ export function openDemoTransport({ onMessage } = {}) {
     const p = presets[i];
     if (!p.valid) return false;
     state.ch = p.ch.map((c) => ({ ...c }));
-    state.cab = p.cab;
+    state.cabSlot = p.cabSlot;
+    state.cabEnabled = p.cabEnabled;
     state.activeCh = p.activeCh & 1;
     state.activePreset = i;
     return true;
@@ -477,13 +493,15 @@ export function openDemoTransport({ onMessage } = {}) {
       if (bytes[0] === 0xf0 && bytes[1] === 0x7d && bytes[2] === 0x4c && bytes[3] === 0x41) {
         const cmd = bytes[4], pl = bytes.subarray(5, bytes.length - 1);
         if (cmd === 0x02) {
-          if (pl[0] === 0) state.ampSlots[pl[1]] = pl[2];
-          else state.cabSlots[pl[1]] = pl[2];
+          // deprecated
         } else if (cmd === 0x03) {
           const id = pl[0], raw14 = (pl[1] & 0x7f) | ((pl[2] & 0x7f) << 7);
           const val = (raw14 & 0x2000) ? (raw14 - 16384) : raw14;
           const setCh = (c, i) => {
-            if (i === 0) state.ch[c].amp = val;
+            if (i === 0) {
+              if (val >= 30) state.ch[c].ampEnabled = false;
+              else { state.ch[c].amp = val; state.ch[c].ampEnabled = true; }
+            }
             if (i === 1) state.ch[c].gateTenths = val;
             if (i === 2) state.ch[c].inputTenths = val;
             if (i === 3) state.ch[c].outPermille = val;
@@ -492,8 +510,10 @@ export function openDemoTransport({ onMessage } = {}) {
           };
           if (id < 6) setCh(0, id);
           else if (id < 12) setCh(1, id - 6);
-          else if (id === 12) state.cab = val;
-          else if (id === 13) state.activeCh = val ? 1 : 0;
+          else if (id === 12) {
+            if (val >= 30) state.cabEnabled = false;
+            else { state.cabSlot = val; state.cabEnabled = true; }
+          } else if (id === 13) state.activeCh = val ? 1 : 0;
           else if (id === 14) state.muted = val !== 0;
           else if (id === 16) state.eqEnabled = val !== 0;
           else if (id >= 17 && id < 27) state.eq[id - 17] = val;
@@ -504,6 +524,18 @@ export function openDemoTransport({ onMessage } = {}) {
             if (k === 'blockFrames') state.blockFrames = val;
           } else if (id === 36) {
             state.midiThru = val !== 0;
+          } else if (id === 37 || id === 38) {
+            state.ch[id === 37 ? 0 : 1].ampEnabled = val !== 0;
+          } else if (id === 39) {
+            state.cabEnabled = val !== 0;
+          } else if (id === 40 || id === 41) {
+            state.chColor[id - 40] = Math.max(0, Math.min(5, val));
+          }
+        } else if (cmd === 0x0a) {
+          if (pl[0] === 0x7f) {
+            state.namColor = [...DEFAULT_SLOT_COLORS];
+          } else if (pl.length >= 2 && pl[0] < 30) {
+            state.namColor[pl[0]] = pl[1] % 5;
           }
         } else if (cmd === 0x04) {
           const dec = unpack7(pl);

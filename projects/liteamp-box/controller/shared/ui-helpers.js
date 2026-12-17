@@ -1,5 +1,5 @@
 import { openDevice } from './device.js';
-import { EQ_FIELDS, MATCH_PHASES, formatEqValue, outputPermilleToDb, stepChannelParam } from './protocol.js';
+import { ACCENT_CHOICES, EQ_FIELDS, MATCH_PHASES, formatEqValue, outputPermilleToDb, stepChannelParam } from './protocol.js';
 import { target } from './target.js';
 
 const activeDrags = new WeakSet();
@@ -197,6 +197,7 @@ export function bindConnection({ state, statusEl, dotEl, connectBtn, onUpdate })
       );
       state.transport = device;
       state.connected = true;
+      if (device.initialModels) state.setModelNames(device.initialModels);
       dotEl.classList.add('on');
       statusEl.textContent = device.transport === 'demo' ? 'Demo' : `Connected · v${target.appVersion}`;
       state.emitChange();
@@ -235,4 +236,31 @@ export function bindConnection({ state, statusEl, dotEl, connectBtn, onUpdate })
     open();
   }
   return { open };
+}
+
+export function syncSlotSelect(sel, slots, currentSlot, connected) {
+  const avail = slots.filter((s) => s.used);
+  const list = avail.length ? avail : slots;
+  const sig = list.map((s) => `${s.slot}:${s.name}`).join('|') + `|cur:${currentSlot}`;
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = '';
+    list.forEach((s) => {
+      sel.add(new Option(`${String(s.slot + 1).padStart(2, '0')}: ${s.name}`, String(s.slot)));
+    });
+    if (!list.some((s) => s.slot === currentSlot)) {
+      const cur = slots[currentSlot];
+      const lbl = cur ? cur.name : `Slot ${currentSlot + 1}`;
+      sel.add(new Option(`${String(currentSlot + 1).padStart(2, '0')}: ${lbl}`, String(currentSlot)));
+    }
+  }
+  sel.disabled = !connected;
+  sel.value = String(currentSlot);
+}
+
+export function fillColorSelect(sel) {
+  sel.innerHTML = '';
+  ACCENT_CHOICES.forEach((c) => {
+    sel.add(new Option(c.name, String(c.id)));
+  });
 }

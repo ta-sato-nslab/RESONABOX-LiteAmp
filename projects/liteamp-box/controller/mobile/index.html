@@ -55,9 +55,15 @@
         <span id="ampHeader">AMP MODEL · CH A</span>
         <span id="sameAmpBadge" hidden>SAME AMP · WHITE ACCENT</span>
       </div>
-      <div id="ampGrid" class="seg-grid"></div>
+      <div class="model-row">
+        <button id="btnAmpOn" class="btn sm" type="button">AMP: ON</button>
+        <select id="ampSelect" class="field" aria-label="Active channel AMP slot"></select>
+      </div>
       <div class="card-title cab-title"><span>SHARED CAB IR</span></div>
-      <div id="cabGrid" class="seg-grid"></div>
+      <div class="model-row">
+        <button id="btnCabOn" class="btn sm" type="button">CAB: ON</button>
+        <select id="cabSelect" class="field" aria-label="Shared Cab IR slot"></select>
+      </div>
     </section>
 
     <section class="card" aria-label="Tone knobs">
@@ -81,6 +87,10 @@
         <button id="btnMatchClear" class="btn sm" type="button">CLEAR</button>
       </div>
       <button id="btnMidiThru" class="btn sm match-grid" type="button" style="width:100%">MIDI THRU: OFF</button>
+      <div class="color-grid">
+        <label class="color-pick">CH A COLOR <select id="chColor0" class="field"></select></label>
+        <label class="color-pick">CH B COLOR <select id="chColor1" class="field"></select></label>
+      </div>
       <div id="matchStatus" class="status-pill">Gain Match: Ready</div>
     </section>
 

@@ -288,7 +288,7 @@ bool saw_param(uint32_t h, uint32_t index, float value) {
     return false;
 }
 bool same_tone(const ChannelParams &a, const ChannelParams &b) {
-    return a.amp == b.amp && a.gate_tenths == b.gate_tenths &&
+    return a.amp == b.amp && a.amp_enabled == b.amp_enabled && a.gate_tenths == b.gate_tenths &&
         a.input_tenths == b.input_tenths && a.out_permille == b.out_permille &&
         a.color_pct == b.color_pct && a.delay_pct == b.delay_pct;
 }
@@ -319,7 +319,10 @@ void setup(AppState &s, resona_platform &p, bool same, bool two_nams = false, ui
     assert(init(&s, &p) == 0 && s.graph_ready);
     s.store.active_ch = 0;
     s.store.ch[0].amp = 0;
+    s.store.ch[0].amp_enabled = 1u;
     s.store.ch[1].amp = same ? 0 : 1;
+    s.store.ch[1].amp_enabled = 1u;
+    s.store.cab_enabled = 1u;
     rebuild_audio_engine(&s, false);
     assert(s.graph_ready);
     clear_trace();
@@ -669,20 +672,24 @@ int main() {
         assert(!(input_flags[RESONA_INPUT_CUSTOMIZE] & RESONA_INPUT_DOUBLE));
     }
     {
-        PersistentStore v2{};
-        set_defaults(v2);
-        v2.legacy_dual_mode = 1;
-        v2.ch[0].amp = 0;
-        v2.ch[1].amp = 1;
-        v2.ch[1].input_tenths = -135;
-        v2.ch[1].out_permille = 835u;
-        v2.active_ch = 1;
+        PersistentStore v3{};
+        set_defaults(v3);
+        v3.ch[0].amp = 0;
+        v3.ch[0].amp_enabled = 1;
+        v3.ch[1].amp = 1;
+        v3.ch[1].amp_enabled = 1;
+        v3.ch[1].input_tenths = -135;
+        v3.ch[1].out_permille = 835u;
+        v3.ch_color[1] = ACCENT_GREEN;
+        v3.nam_color[0] = 4u;
+        v3.active_ch = 1;
         stored_bytes = offsetof(PersistentStore, config);
-        std::memcpy(storage, &v2, stored_bytes);
+        std::memcpy(storage, &v3, stored_bytes);
         live_nams.clear();
         AppState s{};
         assert(init(&s, &p) == 0);
         assert(s.store.active_ch == 1 && s.store.ch[1].input_tenths == -135 && s.store.ch[1].out_permille == 835u);
+        assert(s.store.ch_color[1] == ACCENT_GREEN && s.store.nam_color[0] == 4u);
         assert(route_exists(routes, s.h_pre[0], s.h_nam) && route_exists(routes, s.h_pre[1], s.h_nam));
         assert(s.store.config.eq[0] == kEqFields[0].def && !s.store.config.bypass);
         s.store.config.eq[0] = 200;
@@ -694,20 +701,21 @@ int main() {
         assert(restored.store.ch[1].input_tenths == -135 && restored.store.ch[1].out_permille == 835u);
         assert(restored.store.config.eq[0] == 200 && restored.store.config.bypass);
 
-        // 旧マジック 'LA10' の保存データは破棄され安全に v2 デフォルトへリセットされること
-        PersistentStore old_la10{};
-        set_defaults(old_la10);
-        old_la10.magic = 0x4C413130u;
-        old_la10.ch[0].input_tenths = -999;
+        // 旧マジック 'LA20' の保存データは破棄され安全に v3 デフォルトへリセットされること
+        PersistentStore old_la20{};
+        set_defaults(old_la20);
+        old_la20.magic = 0x4C413230u;
+        old_la20.ch[0].input_tenths = -999;
         stored_bytes = sizeof(PersistentStore);
-        std::memcpy(storage, &old_la10, stored_bytes);
+        std::memcpy(storage, &old_la20, stored_bytes);
         live_nams.clear();
         AppState reset_s{};
         assert(init(&reset_s, &p) == 0);
         assert(reset_s.store.magic == kStoreMagic && reset_s.store.ch[0].input_tenths == -80 && reset_s.store.ch[0].out_permille == 830u);
+        assert(reset_s.store.ch[0].amp == kDefaultAmpSlot && reset_s.store.ch[0].amp_enabled == 1u);
     }
     {
-        // MIDI 全面 CC/PC 制御・チャンネルフィルタ・SysEx 状態同期・動的スロット割当のテスト
+        // MIDI 全面 CC/PC 制御・チャンネルフィルタ・SysEx v3 状態同期・30スロット直接選択テスト
         use_model_catalog = true;
         mock_settings.clear();
         mock_settings[RESONA_SETTING_VOLUME] = 85;
@@ -725,13 +733,14 @@ int main() {
         s.config_post = true;
 
         // 1. CC で CH A / B・Active CH・Cab・4-Band EQ・Global Setting を操作
-        send_midi_ev(s, {0xB0, 30, 2});    // CH A amp = 2 (JetDrive)
+        send_midi_ev(s, {0xB0, 30, 10});   // CH A amp slot = 10 (CustomBassAmp)
         send_midi_ev(s, {0xB0, 31, 64});   // CH A gate (~403 tenths)
         send_midi_ev(s, {0xB0, 32, 85});   // CH A input = 0 tenths-dB (0.0 dB)
         send_midi_ev(s, {0xB0, 33, 102});  // CH A output = 800 permille (0.0 dB)
         send_midi_ev(s, {0xB0, 34, 64});   // CH A color = 0%
         send_midi_ev(s, {0xB0, 35, 127});  // CH A delay = 100%
-        assert(s.store.ch[0].amp == 2 && s.store.ch[0].gate_tenths > 390 && s.store.ch[0].gate_tenths < 420);
+        assert(s.store.ch[0].amp == 10 && s.store.ch[0].amp_enabled == 1u);
+        assert(s.store.ch[0].gate_tenths > 390 && s.store.ch[0].gate_tenths < 420);
         assert(s.store.ch[0].input_tenths == 0 && s.store.ch[0].out_permille == 800u);
         assert(s.store.ch[0].color_pct == 0 && s.store.ch[0].delay_pct == 100);
 
@@ -740,8 +749,8 @@ int main() {
         send_midi_ev(s, {0xB0, 10, 127});  // Active CH -> B
         frame(&s, 32);
         assert(s.store.active_ch == 1);
-        send_midi_ev(s, {0xB0, 11, 3});    // Shared Cab -> OFF
-        assert(s.store.cab == kCabOff);
+        send_midi_ev(s, {0xB0, 11, 30});   // Shared Cab -> OFF (slot preserved)
+        assert(s.store.cab_enabled == 0u && s.store.cab_slot == 28u);
 
         // 4-Band EQ CC #50..#60
         send_midi_ev(s, {0xB0, 50, 127});  // EQ ON
@@ -771,26 +780,27 @@ int main() {
         send_midi_ev(s, {0xB2, 97, 0});    // OMNI に戻す
         assert(s.midi_channel == 0);
 
-        // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証 (protocol v2: 76 B)
+        // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証 (protocol v3: 91 B)
         clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_BLE);
         assert(sent_midi.size() == 1 && sent_midi_ports[0] == RESONA_MIDI_BLE);
         const auto &rsp = sent_midi[0];
         assert(rsp.size() > 10 && rsp[0] == 0xF0 && rsp[1] == 0x7D && rsp[2] == 0x4C && rsp[3] == 0x41 && rsp[4] == 0x11 && rsp.back() == 0xF7);
-        uint8_t dec[96]{};
+        uint8_t dec[112]{};
         const size_t dec_len = unpack7_decode(&rsp[5], rsp.size() - 6, dec, sizeof(dec));
-        assert(dec_len == 76);
-        assert(dec[0] == 2 && dec[2] == kCabOff && dec[60] == 77);
+        assert(dec_len == 91);
+        assert(dec[0] == 3 && dec[2] == 28u && (dec[3] & 0x04u) == 0u && dec[60] == 77);
         assert(dec[69] == 1 && dec[70] == 34 && dec[75] == 26);
+        const uint32_t nam_mask = dec[50] | (dec[51] << 8) | (dec[52] << 16) | (dec[53] << 24);
+        const uint32_t ir_mask = dec[54] | (dec[55] << 8) | (dec[56] << 16) | (dec[57] << 24);
+        assert(nam_mask == ((1u << 10) | (1u << 28)));
+        assert(ir_mask == ((1u << 5) | (1u << 28)));
 
-        // 4. カスタム SysEx: SET_SLOT_MAP (0x02) -> Amp 枠 0 に CustomBassAmp(slot 10), Cab 枠 0 に MyVintage412(slot 5)
-        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x02, 0x00, 0x00, 10, 0xF7});
-        assert(std::strcmp(s.amp_display_name[0], "CustomBassAmp") == 0);
-        assert(s.nam_entry_ids[0] == 10u);
-        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x02, 0x01, 0x00, 5, 0xF7});
-        assert(std::strcmp(s.cab_display_name[0], "MyVintage412") == 0);
-        s.store.ch[0].amp = 0u;
-        s.store.cab = 0u;
+        // 4. 直接スロット選択で CustomBassAmp(slot 10) & MyVintage412(slot 5) 切替
+        send_midi_ev(s, {0xB0, 30, 10});   // CH A -> slot 10 (CustomBassAmp) + ON
+        send_midi_ev(s, {0xB0, 11, 5});    // Shared Cab -> slot 5 (MyVintage412) + ON
+        assert(s.store.ch[0].amp == 10u && s.store.ch[0].amp_enabled == 1u);
+        assert(s.store.cab_slot == 5u && s.store.cab_enabled == 1u);
         push_pre_params(&s, 0u);
         push_post_params(&s);
         // "Bass" 含む NAM で Pre EQ バイパス (param 2 == 1.0f)、"Vintage" 含む Cab で -12dB 補正 (param 3 == 2.0f)
@@ -825,7 +835,7 @@ int main() {
         assert(s.match_phase == MatchPhase::WaitA && s.match_target_ch == 0u);
         clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
-        uint8_t dec2[80]{};
+        uint8_t dec2[112]{};
         unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, dec2, sizeof(dec2));
         assert((dec2[7] & 0x0Fu) == static_cast<uint8_t>(MatchPhase::WaitA) && ((dec2[7] >> 4) & 1u) == 0u);
         for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
@@ -842,10 +852,11 @@ int main() {
         setup(s, p, true);
         update_physical_led(&s);
 
-        // setup(..., same=true) sets ch[0].amp == ch[1].amp == 0 (BuzzHigain), starts on CH A
+        // setup(..., same=true) sets ch[0].amp == ch[1].amp == 0, starts on CH A
+        const AccentColorInfo c0 = kAccentPalette[s.store.nam_color[0] % kAccentCount];
         assert(s.store.active_ch == 0u);
         assert(!is_same_amp_ch_b(&s));
-        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(last_rgb.red == c0.r && last_rgb.green == c0.g && last_rgb.blue == c0.b);
         assert(s.ch_banner_until_ms == 0u);
 
         // Switch to CH B (same amp -> White LED + 1000ms banner immediately)
@@ -861,39 +872,41 @@ int main() {
         frame(&s, 60u);
         assert(s.ch_banner_until_ms == 0u);
 
-        // Switch back to CH A -> BuzzHigain LED + banner, dismissed immediately on knob turn
+        // Switch back to CH A -> slot 0 LED + banner, dismissed immediately on knob turn
         customize(s, RESONA_EVENT_CLICK);
         assert(s.store.active_ch == 0u);
-        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(last_rgb.red == c0.r && last_rgb.green == c0.g && last_rgb.blue == c0.b);
         assert(s.ch_banner_until_ms > s.now_ms);
         selector(s, RESONA_EVENT_TURN, 1);
         assert(s.ch_banner_until_ms == 0u);
 
-        // Different amp on CH A (2=JetDrive) vs CH B (0=BuzzHigain) -> FadeOut then CH B uses amp 0 color
+        // Different amp on CH A (slot 2) vs CH B (slot 0) -> FadeOut then CH B uses slot 0 color
         send_midi_ev(s, {0xB0, 30, 2});
         customize(s, RESONA_EVENT_CLICK);
         frame(&s, 25u);
         assert(s.store.active_ch == 1u);
         assert(!is_same_amp_ch_b(&s));
-        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(last_rgb.red == c0.r && last_rgb.green == c0.g && last_rgb.blue == c0.b);
         assert(s.ch_banner_until_ms > s.now_ms);
         // Changing inactive CH A amp via MIDI dynamically turns active CH B LED white when matched
         send_midi_ev(s, {0xB0, 30, 0});
         assert(is_same_amp_ch_b(&s));
         assert(last_rgb.red == 255u && last_rgb.green == 255u && last_rgb.blue == 255u);
 
-        // Presets preserve common config (EQ) and slot_map when loading 2ch tone
+        // Presets preserve common config (EQ) and nam_color when loading 2ch tone
         s.store.config.eq[0] = 140;
-        s.store.slot_map.amp_slot[0] = 12u;
+        s.store.nam_color[0] = 3u;
         s.store.ch[0].input_tenths = -6;
-        s.store.cab = 2u;
+        s.store.cab_slot = 22u;
+        s.store.cab_enabled = 0u;
         send_midi_ev(s, {0xB0, 18, 1});  // CC 18 Save slot index 1 (P02)
         assert(s.presets.slots[1].valid == 1u && s.presets.active_preset == 1u);
 
         // Modify live tone & common EQ, then load P01 (slot 0) via body PRESETS menu
         s.store.ch[0].amp = 3u;
         s.store.ch[0].input_tenths = 50;
-        s.store.cab = 0u;
+        s.store.cab_slot = 0u;
+        s.store.cab_enabled = 1u;
         s.store.config.eq[0] = 200;
         customize(s, RESONA_EVENT_LONG);
         assert(s.in_menu && s.menu_row == MENU_PRESETS);
@@ -902,12 +915,13 @@ int main() {
         selector(s, RESONA_EVENT_TURN, -1); // move to P01
         selector(s, RESONA_EVENT_CLICK);    // load P01 & exit menu
         assert(!s.in_menu && s.presets.active_preset == 0u);
-        assert(s.store.ch[0].amp == 5u && s.store.cab == 1u);
-        assert(s.store.config.eq[0] == 200 && s.store.slot_map.amp_slot[0] == 12u);
+        assert(s.store.ch[0].amp == kDefaultAmpSlot && s.store.cab_slot == kDefaultCabSlot && s.store.cab_enabled == 1u);
+        assert(s.store.config.eq[0] == 200 && s.store.nam_color[0] == 3u);
 
-        // MIDI CC 17 recalls P02
+        // MIDI CC 17 recalls P02 (including cab_slot 22 & cab_enabled 0)
         send_midi_ev(s, {0xB0, 17, 1});
-        assert(s.presets.active_preset == 1u && s.store.ch[0].input_tenths == -6 && s.store.cab == 2u);
+        assert(s.presets.active_preset == 1u && s.store.ch[0].input_tenths == -6);
+        assert(s.store.cab_slot == 22u && s.store.cab_enabled == 0u);
 
         // SysEx 0x07 SAVE_PRESET_NAMED ("LEAD DRIVE" -> slot 3) -> replies 0x11 state & 0x12 preset list
         clear_midi_trace();
@@ -924,7 +938,7 @@ int main() {
         const size_t pl_len = unpack7_decode(&sent_midi[idx_pl][5], sent_midi[idx_pl].size() - 6, pl_dec, sizeof(pl_dec));
         assert(pl_len == 257u && pl_dec[0] == 3u);
         const uint8_t *slot3 = &pl_dec[1u + 3u * 16u];
-        assert(slot3[0] == 1u && std::memcmp(&slot3[4], "LEAD DRIVE", 10) == 0);
+        assert((slot3[0] & 1u) == 1u && std::memcmp(&slot3[4], "LEAD DRIVE", 10) == 0);
 
         // Reboot persistence check for presets
         AppState s_reboot{};
@@ -993,9 +1007,9 @@ int main() {
         clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
         assert(sent_midi.size() == 1 && sent_midi[0][4] == 0x11);
-        uint8_t dec[96]{};
+        uint8_t dec[112]{};
         unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, dec, sizeof(dec));
-        assert(dec[0] == 2u);
+        assert(dec[0] == 3u);
         assert((dec[7] & 0x0Fu) == static_cast<uint8_t>(MatchPhase::Done));
         assert((dec[7] & 0x20u) != 0u && (dec[7] & 0x40u) != 0u);
         const uint16_t rx_rec = static_cast<uint16_t>(dec[28]) | (static_cast<uint16_t>(dec[29]) << 8);
@@ -1078,12 +1092,14 @@ int main() {
         // 3. AMP / CAB は複数デテントや高速回転でも 1 クリック 1 モデル固定
         s.focus = FOC_AMP;
         s.store.ch[0].amp = 0u;
+        s.store.ch[0].amp_enabled = 1u;
         customize(s, RESONA_EVENT_TURN, 4, t += 25u);
-        assert(s.store.ch[0].amp == 4u % kNumAmps);
+        assert(s.store.ch[0].amp == 4u && s.store.ch[0].amp_enabled == 1u);
         s.focus = FOC_CAB;
-        s.store.cab = 0u;
+        s.store.cab_slot = 0u;
+        s.store.cab_enabled = 1u;
         customize(s, RESONA_EVENT_TURN, 3, t += 25u);
-        assert(s.store.cab == 3u);
+        assert(s.store.cab_slot == 3u && s.store.cab_enabled == 1u);
 
         // 4. EQ 画面でのゆっくり回転 vs 高速回転
         customize(s, RESONA_EVENT_LONG);
@@ -1121,8 +1137,19 @@ int main() {
 
         clear_midi_trace();
         s.focus = FOC_CAB;
-        reset_focused_control(&s);  // CAB 1 -> 2 -> CC 11 val=2
-        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB0, 11, 2}));
+        reset_focused_control(&s);  // CAB ON -> OFF -> CC 27 val=0, CC 11 val=30
+        assert(s.store.cab_enabled == 0u);
+        for (uint32_t port : kMidiPorts) {
+            assert(saw_sent_midi(port, {0xB0, 27, 0}));
+            assert(saw_sent_midi(port, {0xB0, 11, 30}));
+        }
+        clear_midi_trace();
+        reset_focused_control(&s);  // CAB OFF -> ON (slot preserved) -> CC 27 val=127, CC 11 val=cab_slot
+        assert(s.store.cab_enabled == 1u);
+        for (uint32_t port : kMidiPorts) {
+            assert(saw_sent_midi(port, {0xB0, 27, 127}));
+            assert(saw_sent_midi(port, {0xB0, 11, s.store.cab_slot}));
+        }
 
         clear_midi_trace();
         toggle_mute(&s);  // CC 12 val=127
@@ -1184,7 +1211,7 @@ int main() {
         const int b_st = find_sysex_reply(RESONA_MIDI_BLE, 0x11);
         const int r_st = find_sysex_reply(RESONA_MIDI_UART, 0x11);
         assert(u_st >= 0 && b_st >= 0 && r_st < 0);
-        uint8_t dec_u[96]{};
+        uint8_t dec_u[112]{};
         unpack7_decode(&sent_midi[u_st][5], sent_midi[u_st].size() - 6, dec_u, sizeof(dec_u));
         assert((dec_u[1] & 0x80u) != 0u);  // midi_thru = ON
 
@@ -1198,6 +1225,88 @@ int main() {
         setup(s_thru_reboot, p, false);
         assert(s_thru_reboot.store.midi_thru == 1u);
         s.midi_channel = 0;
+    }
+    {
+        // 全30スロット有効モデル巡回選択 + KNOBクリック即時ON/OFF + 5色パレット & CHカラー優先ルール
+        std::memset(storage, 0, sizeof(storage));
+        stored_bytes = 0u;
+        use_model_catalog = true;
+        AppState s{};
+        setup(s, p, true, true);
+        assert(s.nam_avail_count == 2u && s.nam_avail[0] == 10u && s.nam_avail[1] == 28u);
+        assert(s.ir_avail_count == 2u && s.ir_avail[0] == 5u && s.ir_avail[1] == 28u);
+
+        // 1. FSW 回転で全有効 NAM / IR スロット（空スロットスキップ）を巡回できる
+        s.store.ch[0].amp = 28u;
+        s.store.ch[0].amp_enabled = 1u;
+        s.focus = FOC_AMP;
+        customize(s, RESONA_EVENT_TURN, 1);
+        assert(s.store.ch[0].amp == 10u && s.store.ch[0].amp_enabled == 1u);
+        customize(s, RESONA_EVENT_TURN, 1);
+        assert(s.store.ch[0].amp == 28u);
+        s.focus = FOC_CAB;
+        s.store.cab_slot = 28u;
+        s.store.cab_enabled = 1u;
+        customize(s, RESONA_EVENT_TURN, -1);
+        assert(s.store.cab_slot == 5u && s.store.cab_enabled == 1u);
+
+        // 2. KNOB クリックで即座に AMP ON -> OFF -> ON（元スロット保持、音声直結・即時復帰）
+        const auto kept_nam = s.h_nam;
+        s.focus = FOC_AMP;
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.store.ch[0].amp_enabled == 0u && s.store.ch[0].amp == 28u);
+        assert(s.h_nam == kept_nam && !running[kept_nam]);
+        assert(route_exists(routes, s.h_pre[0], s.h_fader[0]) || route_exists(routes, s.h_pre[0], s.h_cab));
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.store.ch[0].amp_enabled == 1u && s.store.ch[0].amp == 28u);
+        assert(s.h_nam == kept_nam && running[kept_nam]);
+
+        // 3. AMP ON (CH A) <-> AMP OFF (CH B) の切替
+        s.store.ch[1].amp_enabled = 0u;
+        s.store.ch[1].amp = 28u;
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, kChannelSwitchHoldMs + 5u);
+        assert(s.store.active_ch == 1u && !running[s.h_nam]);
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, kChannelSwitchHoldMs + 5u);
+        assert(s.store.active_ch == 0u && running[s.h_nam]);
+
+        // 4. 5色アクセント・CH別色設定・スロット色変更 & リセット
+        s.store.ch[0].amp = 28u; s.store.ch[0].amp_enabled = 1u;
+        s.store.ch[1].amp = 28u; s.store.ch[1].amp_enabled = 1u;
+        rebuild_audio_engine(&s, false);
+        assert(s.store.ch_color[0] == ACCENT_AUTO && s.store.ch_color[1] == ACCENT_AUTO);
+        // AUTO + 同モデル -> CH B は白色
+        customize(s, RESONA_EVENT_CLICK);
+        assert(s.store.active_ch == 1u && is_same_amp_ch_b(&s));
+        assert(last_rgb.red == 255u && last_rgb.green == 255u && last_rgb.blue == 255u);
+
+        // コンフィグメニューから CH B COLOR を明示設定 -> 同モデルでもユーザー色が優先される
+        customize(s, RESONA_EVENT_LONG);
+        selector(s, RESONA_EVENT_TURN, MENU_CH_B_COLOR - s.menu_row);
+        selector(s, RESONA_EVENT_CLICK);  // AUTO -> RED (1)
+        selector(s, RESONA_EVENT_CLICK);  // RED -> BLUE (2)
+        assert(s.store.ch_color[1] == ACCENT_BLUE);
+        assert(!is_same_amp_ch_b(&s));
+        assert(last_rgb.red == kAccentPalette[1].r && last_rgb.green == kAccentPalette[1].g && last_rgb.blue == kAccentPalette[1].b);
+        customize(s, RESONA_EVENT_LONG);
+
+        // CC 29 = 0 で AUTO に戻すと再び白になる
+        send_midi_ev(s, {0xB0, 29, 0});
+        assert(s.store.ch_color[1] == ACCENT_AUTO && is_same_amp_ch_b(&s));
+        assert(last_rgb.red == 255u && last_rgb.green == 255u && last_rgb.blue == 255u);
+
+        // CH A で SysEx SET_NAM_COLOR (0x0A) によるスロット色変更と 0x7F リセット
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, kChannelSwitchHoldMs + 5u);
+        assert(s.store.active_ch == 0u);
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x0A, 28, 4, 0xF7}, RESONA_MIDI_USB);  // slot 28 -> PURPLE (4)
+        assert(s.store.nam_color[28] == 4u);
+        assert(last_rgb.red == kAccentPalette[4].r && last_rgb.green == kAccentPalette[4].g && last_rgb.blue == kAccentPalette[4].b);
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x0A, 0x7F, 0xF7}, RESONA_MIDI_USB);  // 全リセット
+        assert(s.store.nam_color[28] == kDefaultSlotColors[28]);
+
+        use_model_catalog = false;
     }
     assert(reboots == 0);
 }

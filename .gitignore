@@ -18,22 +18,13 @@
 !/scripts/use-factory.ps1
 !/scripts/start-utility.ps1
 !/scripts/deploy-liteamp.ps1
-!/scripts/deploy-liteamp.ps1
 !/projects/
 /projects/*
 !/projects/liteamp-pre/
 !/projects/liteamp-post/
 !/projects/liteamp-box/
-!/projects/liteamp-tuner/
-!/projects/liteamp-nam-lite/
 !/library/
 /library/*
-!/library/nam/
-/library/nam/*
-!/library/nam/liteamp/
-!/library/ir/
-/library/ir/*
-!/library/ir/liteamp/
 !/library/rpk/
 /library/rpk/*
 !/library/rpk/custom/
@@ -54,4 +45,3 @@ build/
 *.obj
 *.exe
 *.dll
-

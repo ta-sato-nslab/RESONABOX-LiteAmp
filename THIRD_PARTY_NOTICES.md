@@ -26,7 +26,7 @@
 
 ## Model & Cab IR Assets
 
-- **LiteAmp NAM Models & Cab IRs** (`library/nam/liteamp/*.nam`, `library/ir/liteamp/*.wav`)
+- **LiteAmp Bundled NAM Models & Cab IRs** (`web/assets/models/nam/*.na2l`, `web/assets/models/ir/*.bin`, `web/assets/models/manifest.json`)
   - Copyright © 2026 n-s-lab.tokyo
-  - These audio data files (`7` NAM captures and `3` Cab IR WAV files) are separate asset files bundled in the source repository for convenience, distinct from the GPL-3.0 software source code.
-  - Note that `.nam` / `.wav` asset files are **not** bundled inside the compiled Resona Community package (`.resona-app`); users load them into RESONA BOX model slots separately.
+  - These pre-converted binary asset files (`7` A2-Lite `.na2l` amp captures and `3` 48 kHz 1024-sample `.bin` Cab IR files) are bundled in the Web Utility so users can optionally install them into any RESONA BOX slots via Web MIDI / Bluetooth MIDI. Raw `.nam` and `.wav` source files are excluded from the repository.
+  - Note that model asset files are **not** installed automatically by the compiled Resona Community Box App package (`.resona-app`); LiteAmp works directly with whatever NAM / IR models already exist in the Box's 30 slots, and the bundled models can be uploaded anytime from the Web Utility.

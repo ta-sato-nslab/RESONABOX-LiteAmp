@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "nam": [
+    {
+      "id": "BuzzHigain",
+      "name": "BuzzHigain",
+      "file": "assets/models/nam/BuzzHigain.na2l",
+      "bytes": 7516,
+      "defaultSlot": 23,
+      "descJa": "バイト感のあるゲイン高めのオーバードライブ",
+      "descEn": "Higher-gain overdrive sound with a gritty bite."
+    },
+    {
+      "id": "GreatBasspre",
+      "name": "GreatBasspre",
+      "file": "assets/models/nam/GreatBasspre.na2l",
+      "bytes": 7516,
+      "defaultSlot": 24,
+      "descJa": "原音を生かしたベースプリアンプ",
+      "descEn": "Bass preamp that preserves your instrument natural tone."
+    },
+    {
+      "id": "JetDrive",
+      "name": "JetDrive",
+      "file": "assets/models/nam/JetDrive.na2l",
+      "bytes": 7516,
+      "defaultSlot": 25,
+      "descJa": "すっきりとしたオーバードライブ",
+      "descEn": "Crisp, clear overdrive sound."
+    },
+    {
+      "id": "JuiceFuzz",
+      "name": "JuiceFuzz",
+      "file": "assets/models/nam/JuiceFuzz.na2l",
+      "bytes": 7516,
+      "defaultSlot": 26,
+      "descJa": "癖になるファズサウンド",
+      "descEn": "Addictive, characterful fuzz tone."
+    },
+    {
+      "id": "JuiceHigain",
+      "name": "JuiceHigain",
+      "file": "assets/models/nam/JuiceHigain.na2l",
+      "bytes": 7516,
+      "defaultSlot": 27,
+      "descJa": "すこしいなたいハイゲインサウンド",
+      "descEn": "High-gain tone with a slightly raw, earthy character."
+    },
+    {
+      "id": "SonicDrive",
+      "name": "SonicDrive",
+      "file": "assets/models/nam/SonicDrive.na2l",
+      "bytes": 7516,
+      "defaultSlot": 28,
+      "descJa": "万能なオーバードライブサウンド",
+      "descEn": "Versatile, all-around overdrive sound."
+    },
+    {
+      "id": "VirtualFuzz",
+      "name": "VirtualFuzz",
+      "file": "assets/models/nam/VirtualFuzz.na2l",
+      "bytes": 7516,
+      "defaultSlot": 29,
+      "descJa": "扱いやすいファズサウンド",
+      "descEn": "Smooth, easy-to-use fuzz tone."
+    }
+  ],
+  "ir": [
+    {
+      "id": "Rock",
+      "name": "Rock",
+      "file": "assets/models/ir/Rock.bin",
+      "bytes": 4096,
+      "defaultSlot": 27,
+      "descJa": "箱なり感のある、少し重心の低いサウンド",
+      "descEn": "Resonant cab feel with a slightly deeper low-end weight."
+    },
+    {
+      "id": "Straight",
+      "name": "Straight",
+      "file": "assets/models/ir/Straight.bin",
+      "bytes": 4096,
+      "defaultSlot": 28,
+      "descJa": "オンマイクで録った素直なサウンド",
+      "descEn": "Transparent, close-miked cabinet sound."
+    },
+    {
+      "id": "Vintage",
+      "name": "Vintage",
+      "file": "assets/models/ir/Vintage.bin",
+      "bytes": 4096,
+      "defaultSlot": 29,
+      "descJa": "キャビネットで歪むような少し癖のあるサウンド",
+      "descEn": "Characterful cab tone with a touch of speaker breakup feel."
+    }
+  ]
+}

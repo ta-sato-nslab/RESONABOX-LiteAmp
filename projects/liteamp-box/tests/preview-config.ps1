@@ -1,5 +1,5 @@
 param(
-    [ValidateRange(1, 3)][int]$Page = 1,
+    [ValidateRange(1, 4)][int]$Page = 1,
     [switch]$Eq,
     [ValidateRange(0, 9)][int]$EqDial = 0
 )

@@ -157,12 +157,22 @@ body {
   background: var(--accent-dim); color: var(--accent); font-size: 12px;
 }
 
-.amp-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
+.amp-select-row { margin-bottom: 8px; }
+.amp-select { width: 100%; }
+.amp-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; max-height: 112px; overflow-y: auto; }
 .amp-chip {
+  display: inline-flex; align-items: center; gap: 5px;
   background: #1a2230; color: var(--muted); border: 1px solid var(--border);
   border-radius: 5px; padding: 4px 8px; font-size: 11px; cursor: pointer;
 }
 .amp-chip.selected { border-color: var(--chip-col, var(--accent)); color: #fff; background: #222c3e; font-weight: 700; }
+.swatch-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; display: inline-block; border: 1px solid rgba(255,255,255,0.25); }
+.color-cell { display: flex; align-items: center; gap: 6px; }
+.slot-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.btn.off-state { background: #3b2416; border-color: var(--warn); color: var(--warn); }
+.amp-tag.is-off { background: rgba(255, 160, 60, 0.16); color: var(--warn); }
+.bundled-row { align-items: flex-end; }
+.bundled-batch-grid { grid-template-columns: 1.4fr 1fr 1fr; }
 
 .knobs-list { display: flex; flex-direction: column; gap: 8px; }
 .knob-row {

@@ -79,6 +79,8 @@
         </div>
         <div class="cab-shared card-inline">
           <span class="lbl" data-i18n="tone.sharedCab">SHARED CAB (A/B共通)</span>
+          <button id="btnCabToggle" class="btn tiny" type="button" data-i18n="tone.cabOn">CAB: ON</button>
+          <select id="cabSlotSelect" class="sel small"></select>
           <div id="cabButtons" class="seg-group"></div>
         </div>
         <div class="action-group">
@@ -91,7 +93,13 @@
         <section id="panelCh0" class="card ch-card active-ch">
           <div class="card-head">
             <h3>CHANNEL A <span id="ch0AmpTag" class="amp-tag">SonicDrive</span></h3>
-            <button class="btn tiny" data-activate-ch="0" data-i18n="tone.activateCh">アクティブにする</button>
+            <div class="action-group">
+              <button id="btnAmpToggle0" class="btn tiny" type="button" data-i18n="tone.ampOn">AMP: ON</button>
+              <button class="btn tiny" data-activate-ch="0" data-i18n="tone.activateCh">アクティブにする</button>
+            </div>
+          </div>
+          <div class="amp-select-row">
+            <select id="ampSelect0" class="sel amp-select"></select>
           </div>
           <div class="amp-grid" id="ampGrid0"></div>
           <div id="knobs0" class="knobs-list"></div>
@@ -100,7 +108,13 @@
         <section id="panelCh1" class="card ch-card">
           <div class="card-head">
             <h3>CHANNEL B <span id="ch1AmpTag" class="amp-tag">SonicDrive</span></h3>
-            <button class="btn tiny" data-activate-ch="1" data-i18n="tone.activateCh">アクティブにする</button>
+            <div class="action-group">
+              <button id="btnAmpToggle1" class="btn tiny" type="button" data-i18n="tone.ampOn">AMP: ON</button>
+              <button class="btn tiny" data-activate-ch="1" data-i18n="tone.activateCh">アクティブにする</button>
+            </div>
+          </div>
+          <div class="amp-select-row">
+            <select id="ampSelect1" class="sel amp-select"></select>
           </div>
           <div class="amp-grid" id="ampGrid1"></div>
           <div id="knobs1" class="knobs-list"></div>
@@ -129,25 +143,63 @@
         <!-- Left: Device Slots -->
         <section class="card slots-card">
           <div class="card-head">
-            <h3 data-i18n="models.slotsTitle">実機 30 スロット &amp; LiteAmp 枠割当</h3>
+            <h3 data-i18n="models.slotsTitle">実機 30 スロット一覧 &amp; スロット別カラー</h3>
             <div class="seg-group">
               <button id="btnShowNamSlots" class="btn tiny active">NAM (30)</button>
               <button id="btnShowIrSlots" class="btn tiny">IR (30)</button>
               <button id="btnReloadSlots" class="btn tiny ghost" data-i18n="models.reload">再読込</button>
+              <button id="btnResetNamColors" class="btn tiny ghost" data-i18n="models.resetColors">色を初期値に戻す</button>
             </div>
           </div>
-          <p class="hint" data-i18n="models.slotsHint">実機の任意スロットにモデルを入れたあと、LiteAmp 内の 7 AMP枠 / 3 CAB枠 に割り当てられます。</p>
+          <p class="hint" data-i18n="models.slotsHint">実機全30スロットの NAM / IR を直接選択できます。NAM スロットごとのデフォルト色（赤/青/緑/黄/紫）もここから変更可能です。</p>
           <div id="slotAssignSummary" class="assign-summary"></div>
           <div class="table-scroll">
             <table class="slots-table">
-              <thead><tr><th data-i18n="models.thSlot">Slot</th><th data-i18n="models.thName">モデル名</th><th data-i18n="models.thSize">サイズ</th><th data-i18n="models.thAction">枠へ割当 / 操作</th></tr></thead>
+              <thead><tr><th data-i18n="models.thSlot">Slot</th><th data-i18n="models.thName">モデル名</th><th data-i18n="models.thSize">サイズ</th><th id="thSlotColor" data-i18n="models.thColor">デフォルト色</th><th data-i18n="models.thAction">操作</th></tr></thead>
               <tbody id="slotsTableBody"></tbody>
             </table>
           </div>
         </section>
 
-        <!-- Right: NAM & IR Upload -->
+        <!-- Right: Bundled Pack + Custom NAM & IR Upload -->
         <div class="upload-col">
+          <section class="card">
+            <div class="card-head">
+              <h3 data-i18n="models.bundledTitle">LiteAmp 同梱モデル インストール (7 NAM / 3 IR)</h3>
+              <span class="badge" data-i18n="models.bundledBadge">変換済み .na2l / .bin</span>
+            </div>
+            <p class="hint" data-i18n="models.bundledHint">Creator Lab からのアプリ通常インストールでは実機 NAM / IR は自動書き込みされません。以下から任意のスロットへ同梱モデルをインストールできます（既存スロットを上書きする場合は事前バックアップを推奨）。</p>
+            <div class="form-row bundled-row">
+              <label><span data-i18n="models.bundledOneNamLabel">同梱 NAM (7種)</span> <select id="bundledNamSelect" class="sel"></select></label>
+              <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="bundledNamSlot" class="sel"></select></label>
+              <button id="btnInstallOneNam" class="btn primary tiny" type="button" data-i18n="models.bundledOverwriteOne">指定スロットへ上書き</button>
+            </div>
+            <div class="form-row bundled-row">
+              <label><span data-i18n="models.bundledOneIrLabel">同梱 IR (3種)</span> <select id="bundledIrSelect" class="sel"></select></label>
+              <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="bundledIrSlot" class="sel"></select></label>
+              <button id="btnInstallOneIr" class="btn primary tiny" type="button" data-i18n="models.bundledOverwriteOne">指定スロットへ上書き</button>
+            </div>
+            <div class="form-grid-3 bundled-batch-grid">
+              <label><span data-i18n="models.bundledPlacement">一括配置方式</span>
+                <select id="bundledPlacementMode" class="sel">
+                  <option value="empty" data-i18n="models.bundledModeEmpty">空きスロットへ自動配置（既存モデル保護）</option>
+                  <option value="range" data-i18n="models.bundledModeRange">開始スロットから連番上書き</option>
+                </select>
+              </label>
+              <label><span data-i18n="models.bundledNamStart">NAM 開始 Slot</span> <select id="bundledNamStart" class="sel"></select></label>
+              <label><span data-i18n="models.bundledIrStart">IR 開始 Slot</span> <select id="bundledIrStart" class="sel"></select></label>
+            </div>
+            <div class="upload-actions">
+              <button id="btnInstallAllNams" class="btn tiny" type="button" data-i18n="models.bundledInstallNams">同梱 NAM 一括 (7)</button>
+              <button id="btnInstallAllIrs" class="btn tiny" type="button" data-i18n="models.bundledInstallIrs">同梱 IR 一括 (3)</button>
+              <button id="btnInstallAllPack" class="btn primary tiny" type="button" data-i18n="models.bundledInstallAll">すべて一括 (7 NAM + 3 IR)</button>
+            </div>
+            <div class="upload-actions">
+              <progress id="bundledProgress" value="0" max="1" class="prog hidden"></progress>
+            </div>
+            <div id="bundledStatus" class="stats-bar hidden"></div>
+          </section>
+
           <section class="card">
             <div class="card-head">
               <h3 data-i18n="models.namTitle">NAM 変換 &amp; 入れ替え (.nam / .na2l)</h3>
@@ -161,16 +213,7 @@
             <div class="form-row">
               <label><span data-i18n="models.labelName">名前</span> <input type="text" id="namNameInput" maxlength="23" placeholder="MyAmp"></label>
               <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="namTargetSlot" class="sel"></select></label>
-              <label><span data-i18n="models.labelAssign">同時アサイン</span> <select id="namAssignFrame" class="sel">
-                <option value="-1" data-i18n="models.noAssign">割当変更しない</option>
-                <option value="0" data-i18n="models.ampFrame1">AMP枠 1</option>
-                <option value="1" data-i18n="models.ampFrame2">AMP枠 2</option>
-                <option value="2" data-i18n="models.ampFrame3">AMP枠 3</option>
-                <option value="3" data-i18n="models.ampFrame4">AMP枠 4</option>
-                <option value="4" data-i18n="models.ampFrame5">AMP枠 5</option>
-                <option value="5" data-i18n="models.ampFrame6">AMP枠 6</option>
-                <option value="6" data-i18n="models.ampFrame7">AMP枠 7</option>
-              </select></label>
+              <label class="toggle"><input type="checkbox" id="namSelectAfter" checked><span data-i18n="models.selectAfterUpload">書込後に選択する</span></label>
             </div>
             <div class="upload-actions">
               <button id="btnUploadNam" class="btn primary" disabled data-i18n="models.uploadNam">実機 NAM スロットへ書き込む</button>
@@ -232,12 +275,7 @@
             <div class="form-row">
               <label><span data-i18n="models.labelName">名前</span> <input type="text" id="irNameInput" maxlength="23" placeholder="MyCabIR"></label>
               <label><span data-i18n="models.labelTargetSlot">転送先 Slot</span> <select id="irTargetSlot" class="sel"></select></label>
-              <label><span data-i18n="models.labelAssign">同時アサイン</span> <select id="irAssignFrame" class="sel">
-                <option value="-1" data-i18n="models.noAssign">割当変更しない</option>
-                <option value="0" data-i18n="models.cabFrame1">CAB枠 1</option>
-                <option value="1" data-i18n="models.cabFrame2">CAB枠 2</option>
-                <option value="2" data-i18n="models.cabFrame3">CAB枠 3</option>
-              </select></label>
+              <label class="toggle"><input type="checkbox" id="irSelectAfter" checked><span data-i18n="models.selectAfterUpload">書込後に選択する</span></label>
             </div>
             <div class="upload-actions">
               <button id="btnUploadIr" class="btn primary" disabled data-i18n="models.uploadIr">ゲインマッチ済み IR を実機へ書き込む</button>

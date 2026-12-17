@@ -30,15 +30,12 @@ namespace {
 static const resona_platform *P = nullptr;
 static resona::Effects g_fx;
 
-static constexpr uint32_t kNumAmps = 7u;
-static constexpr uint32_t kNumCabs = 3u;
-static constexpr uint32_t kCabOff = 3u;
 static constexpr uint32_t kMaxModelSlots = 30u;
+static constexpr uint32_t kModelOff = 30u;
 static constexpr uint32_t kNumPresets = 16u;
 static constexpr uint32_t kPresetNameLen = 12u;
-static constexpr uint32_t kStoreMagic = 0x4C413230u;      // 'LA20'
-static constexpr uint32_t kSlotMapMagic = 0x4C415331u;    // 'LAS1'
-static constexpr uint32_t kPresetBankMagic = 0x4C415032u; // 'LAP2'
+static constexpr uint32_t kStoreMagic = 0x4C413330u;      // 'LA30'
+static constexpr uint32_t kPresetBankMagic = 0x4C415033u; // 'LAP3'
 static constexpr uint32_t kPresetBankOffset = 256u;
 static constexpr uint32_t kChBannerMs = 1000u;
 static constexpr uint32_t kTimerPoll = 1u;
@@ -46,30 +43,42 @@ static constexpr uint32_t kTimerChannelSwitch = 2u;
 // Pre ramps over 12 ms. Allow one 256-frame block for parameter delivery before rerouting.
 static constexpr uint32_t kChannelSwitchHoldMs = 20u;
 static constexpr uint32_t kPreActiveParam = 3u;
-static constexpr uint8_t kDefaultAmpSlots[kNumAmps] = {23u, 24u, 25u, 26u, 27u, 28u, 29u};
-static constexpr uint8_t kDefaultCabSlots[kNumCabs] = {27u, 28u, 29u};
+static constexpr uint8_t kDefaultAmpSlot = 28u;
+static constexpr uint8_t kDefaultCabSlot = 28u;
+static constexpr uint8_t kAccentCount = 5u;
 
-struct AmpModelInfo {
+enum AccentColorId : uint8_t {
+    ACCENT_AUTO = 0u,
+    ACCENT_RED = 1u,
+    ACCENT_BLUE = 2u,
+    ACCENT_GREEN = 3u,
+    ACCENT_YELLOW = 4u,
+    ACCENT_PURPLE = 5u,
+    ACCENT_CHOICE_COUNT = 6u
+};
+
+struct AccentColorInfo {
     const char *name;
     uint8_t r, g, b;
 };
 
-// Exact LiteAmp amp models and neon accent palette
-static const AmpModelInfo kAmps[kNumAmps] = {
-    {"BuzzHigain",   0xD3, 0xA3, 0x4A},  // 0: Buzz ochre
-    {"GreatBasspre", 0xFF, 0xE0, 0x4D},  // 1: GreatBasspre yellow
-    {"JetDrive",     0x3F, 0x9C, 0xFF},  // 2: Jet blue
-    {"JuiceFuzz",    0xFF, 0x8A, 0x22},  // 3: Juice orange
-    {"JuiceHigain",  0xFF, 0x8A, 0x22},  // 4: Juice orange
-    {"SonicDrive",   0xFF, 0x40, 0x55},  // 5: Sonic red (default CH B / lead)
-    {"VirtualFuzz",  0x28, 0xE0, 0xA5},  // 6: Virtual emerald
+// 5-color accent palette (Red, Blue, Green, Yellow, Purple)
+static constexpr AccentColorInfo kAccentPalette[kAccentCount] = {
+    {"RED",    0xFF, 0x40, 0x55},
+    {"BLUE",   0x3F, 0x9C, 0xFF},
+    {"GREEN",  0x28, 0xE0, 0x8C},
+    {"YELLOW", 0xFF, 0xDC, 0x3A},
+    {"PURPLE", 0xB8, 0x6B, 0xFF},
 };
 
-static const char *const kCabNames[4] = {
-    "Rock",
-    "Straight",
-    "Vintage",
-    "OFF",
+// Deterministic pseudo-random initial colors per slot 0..29 (evenly distributed, no adjacent repeats)
+static constexpr uint8_t kDefaultSlotColors[kMaxModelSlots] = {
+    0u, 2u, 4u, 1u, 3u,
+    4u, 1u, 0u, 3u, 2u,
+    1u, 3u, 2u, 4u, 0u,
+    3u, 0u, 4u, 2u, 1u,
+    2u, 4u, 1u, 0u, 3u,
+    1u, 3u, 0u, 2u, 4u,
 };
 
 enum FocusItem : uint8_t {
@@ -94,6 +103,8 @@ enum MenuRow : uint8_t {
     MENU_EQ_EDIT,
     MENU_GAIN_MATCH,
     MENU_MIDI_THRU,
+    MENU_CH_A_COLOR,
+    MENU_CH_B_COLOR,
     MENU_SAVE,
     MENU_BACK,
     MENU_COUNT
@@ -150,7 +161,8 @@ static EqSelection eq_selection(uint8_t cursor)
 }
 
 struct ChannelParams {
-    uint8_t amp;          // 0..6
+    uint8_t amp;          // 0..29 (device NAM slot)
+    uint8_t amp_enabled;  // 0 = OFF (NAM bypassed), 1 = ON
     int16_t gate_tenths;  // 0..800 (0 = OFF, 10..800 => 1.0..80.0 dB amount)
     int16_t input_tenths; // -240..+120 (-24.0..+12.0 dB in 0.1 dB steps)
     uint16_t out_permille;// 0..1000 normalized OutputTaper position (800 = 0.0 dB)
@@ -165,30 +177,25 @@ struct ConfigSettings {
     uint8_t bypass;
 };
 
-struct SlotMapSettings {
-    uint32_t magic;
-    uint8_t amp_slot[kNumAmps];  // 各 Amp 枠 0..6 に割り当てる実機 NAM スロット (0..29)
-    uint8_t cab_slot[kNumCabs];  // 各 Cab 枠 0..2 に割り当てる実機 IR スロット (0..29)
-    uint8_t reserved[2];
-};
-
 struct PersistentStore {
     uint32_t magic;
     ChannelParams ch[2];
-    uint8_t cab;          // 0..3 (3 = OFF)
-    uint8_t active_ch;    // 0 or 1
-    uint8_t legacy_dual_mode; // Preserve the layout of earlier saved settings.
-    uint8_t midi_thru;    // 0 = OFF, 1 = ON (for non-SysEx MIDI messages)
+    uint8_t cab_slot;                    // 0..29 (device IR slot)
+    uint8_t cab_enabled;                 // 0 = OFF, 1 = ON
+    uint8_t active_ch;                   // 0 or 1
+    uint8_t midi_thru;                   // 0 = OFF, 1 = ON (for non-SysEx MIDI messages)
+    uint8_t ch_color[2];                 // 0 = AUTO, 1..5 = RED/BLUE/GREEN/YELLOW/PURPLE
+    uint8_t nam_color[kMaxModelSlots];   // 0..4 default accent color per NAM slot
+    uint8_t reserved[2];
     ConfigSettings config;
-    SlotMapSettings slot_map;
 };
 static_assert(sizeof(PersistentStore) <= kPresetBankOffset, "PersistentStore exceeds kPresetBankOffset");
 
 struct TonePreset {
     uint8_t valid;             // 0 = empty, 1 = populated
-    uint8_t cab;               // 0..3 (3 = OFF)
+    uint8_t cab_slot;          // 0..29 (device IR slot)
+    uint8_t cab_enabled;       // 0 = OFF, 1 = ON
     uint8_t active_ch;         // 0 or 1
-    uint8_t reserved;
     char name[kPresetNameLen]; // fixed 12-byte ASCII name, zero-padded
     ChannelParams ch[2];       // 2ch params only
 };
@@ -204,15 +211,15 @@ struct AppState {
     PersistentStore store;
     PresetBank presets;
 
-    // Discovered storage entry IDs (0 if missing / simulator preview)
-    uint32_t nam_entry_ids[kNumAmps];
-    uint32_t cab_entry_ids[kNumCabs];
+    // Discovered device NAM & IR slots (0..29)
     char nam_names[kMaxModelSlots][20];
     bool nam_used[kMaxModelSlots];
+    uint8_t nam_avail[kMaxModelSlots];
+    uint8_t nam_avail_count;
     char ir_names[kMaxModelSlots][20];
     bool ir_used[kMaxModelSlots];
-    char amp_display_name[kNumAmps][20];
-    char cab_display_name[kNumCabs][20];
+    uint8_t ir_avail[kMaxModelSlots];
+    uint8_t ir_avail_count;
     bool has_pre_pack;
     bool has_post_pack;
 
@@ -421,35 +428,41 @@ static void set_toast(AppState *s, const char *msg, uint32_t dur_ms = 1200u)
 static void set_defaults(PersistentStore &st)
 {
     st.magic = kStoreMagic;
-    // CH A default: SonicDrive clean/crunch (same-head 2ch ready for 0ms instant switch!)
-    st.ch[0].amp = 5u;             // SonicDrive
+    // CH A default: slot 28 clean/crunch (same-head 2ch ready for low-lag switch)
+    st.ch[0].amp = kDefaultAmpSlot;
+    st.ch[0].amp_enabled = 1u;
     st.ch[0].gate_tenths = 0;      // OFF
     st.ch[0].input_tenths = -80;   // -8.0 dB (edge-of-breakup crunch)
     st.ch[0].out_permille = 830u;  // +3.6 dB level compensation for clean/crunch
     st.ch[0].color_pct = 0;
     st.ch[0].delay_pct = 15u;
 
-    // CH B default: SonicDrive high-gain lead
-    st.ch[1].amp = 5u;             // SonicDrive
+    // CH B default: same slot high-gain lead
+    st.ch[1].amp = kDefaultAmpSlot;
+    st.ch[1].amp_enabled = 1u;
     st.ch[1].gate_tenths = 220;    // -58.0 dB threshold
     st.ch[1].input_tenths = 60;    // +6.0 dB (saturated lead)
     st.ch[1].out_permille = 800u;  // 0.0 dB
     st.ch[1].color_pct = 25;
     st.ch[1].delay_pct = 35u;
 
-    st.cab = 1u;                // Straight
+    st.cab_slot = kDefaultCabSlot;
+    st.cab_enabled = 1u;
     st.active_ch = 0u;          // Start on CH A
-    st.legacy_dual_mode = 0u;
     st.midi_thru = 0u;
-    st.slot_map = {};
-    st.slot_map.magic = kSlotMapMagic;
-    for (uint32_t i = 0u; i < kNumAmps; ++i) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
-    for (uint32_t i = 0u; i < kNumCabs; ++i) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
+    st.ch_color[0] = ACCENT_AUTO;
+    st.ch_color[1] = ACCENT_AUTO;
+    for (uint32_t i = 0u; i < kMaxModelSlots; ++i) {
+        st.nam_color[i] = kDefaultSlotColors[i];
+    }
+    st.reserved[0] = 0u;
+    st.reserved[1] = 0u;
 }
 
 static void sanitize_channel_params(ChannelParams &cp)
 {
-    if (cp.amp >= kNumAmps) cp.amp = 5u;
+    if (cp.amp >= kMaxModelSlots) cp.amp = kDefaultAmpSlot;
+    cp.amp_enabled = cp.amp_enabled ? 1u : 0u;
     cp.gate_tenths = (int16_t)clampi(cp.gate_tenths, 0, 800);
     cp.input_tenths = (int16_t)clampi(cp.input_tenths, -240, 120);
     if (cp.out_permille > 1000u) cp.out_permille = 800u;
@@ -501,14 +514,18 @@ static void validate_store(PersistentStore &st)
     if (st.magic != kStoreMagic) {
         set_defaults(st);
         st.config.magic = 0u;
-        st.slot_map.magic = 0u;
     }
     for (int c = 0; c < 2; ++c) {
         sanitize_channel_params(st.ch[c]);
+        if (st.ch_color[c] >= ACCENT_CHOICE_COUNT) st.ch_color[c] = ACCENT_AUTO;
     }
-    if (st.cab > kCabOff) st.cab = 1u;
+    if (st.cab_slot >= kMaxModelSlots) st.cab_slot = kDefaultCabSlot;
+    st.cab_enabled = st.cab_enabled ? 1u : 0u;
     st.active_ch &= 1u;
     st.midi_thru = st.midi_thru ? 1u : 0u;
+    for (uint32_t i = 0u; i < kMaxModelSlots; ++i) {
+        if (st.nam_color[i] >= kAccentCount) st.nam_color[i] = kDefaultSlotColors[i];
+    }
     if (st.config.magic != kConfigMagic) {
         st.config = {};
         st.config.magic = kConfigMagic;
@@ -519,18 +536,6 @@ static void validate_store(PersistentStore &st)
     }
     st.config.eq_enabled = !!st.config.eq_enabled;
     st.config.bypass = !!st.config.bypass;
-    if (st.slot_map.magic != kSlotMapMagic) {
-        st.slot_map = {};
-        st.slot_map.magic = kSlotMapMagic;
-        for (uint32_t i = 0u; i < kNumAmps; ++i) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
-        for (uint32_t i = 0u; i < kNumCabs; ++i) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
-    }
-    for (uint32_t i = 0u; i < kNumAmps; ++i) {
-        if (st.slot_map.amp_slot[i] >= kMaxModelSlots) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
-    }
-    for (uint32_t i = 0u; i < kNumCabs; ++i) {
-        if (st.slot_map.cab_slot[i] >= kMaxModelSlots) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
-    }
 }
 
 static void validate_presets(PresetBank &pb, const PersistentStore &fallback_store)
@@ -542,13 +547,19 @@ static void validate_presets(PresetBank &pb, const PersistentStore &fallback_sto
         // Initialize slot 0 from current 2ch tone so bank starts with a usable tone
         TonePreset &p0 = pb.slots[0];
         p0.valid = 1u;
-        p0.cab = fallback_store.cab <= kCabOff ? fallback_store.cab : 1u;
+        p0.cab_slot = fallback_store.cab_slot < kMaxModelSlots ? fallback_store.cab_slot : kDefaultCabSlot;
+        p0.cab_enabled = fallback_store.cab_enabled ? 1u : 0u;
         p0.active_ch = fallback_store.active_ch & 1u;
         p0.ch[0] = fallback_store.ch[0];
         p0.ch[1] = fallback_store.ch[1];
         sanitize_preset_name(p0.name, "INIT", 4u, 0u);
         for (uint32_t i = 1u; i < kNumPresets; ++i) {
-            pb.slots[i].cab = p0.cab;
+            pb.slots[i].cab_slot = p0.cab_slot;
+            pb.slots[i].cab_enabled = 1u;
+            pb.slots[i].ch[0].amp = kDefaultAmpSlot;
+            pb.slots[i].ch[0].amp_enabled = 1u;
+            pb.slots[i].ch[1].amp = kDefaultAmpSlot;
+            pb.slots[i].ch[1].amp_enabled = 1u;
             default_preset_name(pb.slots[i].name, (uint8_t)i);
         }
     }
@@ -556,9 +567,9 @@ static void validate_presets(PresetBank &pb, const PersistentStore &fallback_sto
     for (uint32_t i = 0u; i < kNumPresets; ++i) {
         TonePreset &tp = pb.slots[i];
         tp.valid = tp.valid ? 1u : 0u;
-        if (tp.cab > kCabOff) tp.cab = 1u;
+        if (tp.cab_slot >= kMaxModelSlots) tp.cab_slot = kDefaultCabSlot;
+        tp.cab_enabled = tp.cab_enabled ? 1u : 0u;
         tp.active_ch &= 1u;
-        tp.reserved = 0u;
         sanitize_channel_params(tp.ch[0]);
         sanitize_channel_params(tp.ch[1]);
         sanitize_preset_name(tp.name, tp.name, kPresetNameLen, (uint8_t)i);
@@ -579,10 +590,56 @@ static void save_store(AppState *s)
     }
 }
 
+static inline uint8_t effective_amp_id(const ChannelParams &cp)
+{
+    return cp.amp_enabled ? (cp.amp < kMaxModelSlots ? cp.amp : kDefaultAmpSlot) : (uint8_t)kModelOff;
+}
+
+static bool is_same_amp_model(const AppState *s)
+{
+    return effective_amp_id(s->store.ch[0]) == effective_amp_id(s->store.ch[1]);
+}
+
 static bool is_same_amp_ch_b(const AppState *s)
 {
     return (s->store.active_ch & 1u) == 1u &&
-           s->store.ch[0].amp == s->store.ch[1].amp;
+           s->store.ch_color[1] == ACCENT_AUTO &&
+           is_same_amp_model(s);
+}
+
+static AccentColorInfo resolve_channel_color_info(const AppState *s, uint8_t ch)
+{
+    ch &= 1u;
+    const uint8_t explicit_col = s->store.ch_color[ch];
+    if (explicit_col >= ACCENT_RED && explicit_col < ACCENT_CHOICE_COUNT) {
+        return kAccentPalette[explicit_col - 1u];
+    }
+    if (ch == 1u && is_same_amp_model(s)) {
+        return {"WHITE", 0xFFu, 0xFFu, 0xFFu};
+    }
+    const uint8_t slot = s->store.ch[ch].amp < kMaxModelSlots ? s->store.ch[ch].amp : kDefaultAmpSlot;
+    const uint8_t ci = s->store.nam_color[slot] % kAccentCount;
+    return kAccentPalette[ci];
+}
+
+static void format_amp_label(const AppState *s, uint8_t slot, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    if (slot < kMaxModelSlots && s->nam_used[slot] && s->nam_names[slot][0]) {
+        copy_label(out, cap, s->nam_names[slot]);
+        return;
+    }
+    snprintf(out, cap, "NAM %02u", (unsigned)((slot < kMaxModelSlots ? slot : 0u) + 1u));
+}
+
+static void format_cab_label(const AppState *s, uint8_t slot, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    if (slot < kMaxModelSlots && s->ir_used[slot] && s->ir_names[slot][0]) {
+        copy_label(out, cap, s->ir_names[slot]);
+        return;
+    }
+    snprintf(out, cap, "IR %02u", (unsigned)((slot < kMaxModelSlots ? slot : 0u) + 1u));
 }
 
 static void trigger_channel_banner(AppState *s)
@@ -594,49 +651,40 @@ static void trigger_channel_banner(AppState *s)
 static void update_physical_led(AppState *s)
 {
     if (!P || !P->rgb_set) return;
-    const uint8_t amp = s->store.ch[s->store.active_ch & 1u].amp;
-    const AmpModelInfo &info = kAmps[amp < kNumAmps ? amp : 5u];
-    const bool white_ch_b = is_same_amp_ch_b(s);
-    const uint8_t r = white_ch_b ? 255u : info.r;
-    const uint8_t g = white_ch_b ? 255u : info.g;
-    const uint8_t b = white_ch_b ? 255u : info.b;
+    const AccentColorInfo col = resolve_channel_color_info(s, s->store.active_ch);
     if (s->muted) {
         resona_rgb_config cfg = {
             RESONA_RGB_VERSION, sizeof(resona_rgb_config),
             RESONA_RGB_BREATHE, 1400u,
-            r, g, b, 180u,
+            col.r, col.g, col.b, 180u,
             0u, 0u, 0u, 0u
         };
         P->rgb_set(&cfg);
     } else {
-        resona_rgb_config cfg = resona_rgb_solid(r, g, b, 210u);
+        resona_rgb_config cfg = resona_rgb_solid(col.r, col.g, col.b, 210u);
         P->rgb_set(&cfg);
     }
 }
 
 static void scan_assets(AppState *s)
 {
-    for (uint32_t i = 0u; i < kNumAmps; ++i) {
-        s->nam_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
-        copy_label(s->amp_display_name[i], sizeof(s->amp_display_name[i]), kAmps[i].name);
-    }
-    for (uint32_t i = 0u; i < kNumCabs; ++i) {
-        s->cab_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
-        copy_label(s->cab_display_name[i], sizeof(s->cab_display_name[i]), kCabNames[i]);
-    }
     for (uint32_t i = 0u; i < kMaxModelSlots; ++i) {
         s->nam_used[i] = false;
         s->nam_names[i][0] = '\0';
+        s->nam_avail[i] = 0u;
         s->ir_used[i] = false;
         s->ir_names[i][0] = '\0';
+        s->ir_avail[i] = 0u;
     }
+    s->nam_avail_count = 0u;
+    s->ir_avail_count = 0u;
     s->has_pre_pack = false;
     s->has_post_pack = false;
 
     if (!P || !P->entry_count || !P->entry_info) return;
     const int n = P->entry_count();
-    uint32_t first_nam = RESONA_EFFECT_AUTO_MODEL;
-    uint32_t first_ir = RESONA_EFFECT_AUTO_MODEL;
+    uint8_t sonic_slot = 0xFFu;
+    uint8_t straight_slot = 0xFFu;
 
     for (int i = 0; i < n; ++i) {
         resona_entry_info en;
@@ -645,17 +693,21 @@ static void scan_assets(AppState *s)
 
         if (en.kind == RESONA_ENTRY_NAM) {
             const uint32_t idx = RESONA_ENTRY_INDEX(en.id);
-            if (first_nam == RESONA_EFFECT_AUTO_MODEL) first_nam = idx;
             if (idx < kMaxModelSlots) {
                 s->nam_used[idx] = true;
                 copy_label(s->nam_names[idx], sizeof(s->nam_names[idx]), en.name);
+                if (sonic_slot == 0xFFu && streq_ci(en.name, "SonicDrive")) {
+                    sonic_slot = (uint8_t)idx;
+                }
             }
         } else if (en.kind == RESONA_ENTRY_IR) {
             const uint32_t idx = RESONA_ENTRY_INDEX(en.id);
-            if (first_ir == RESONA_EFFECT_AUTO_MODEL) first_ir = idx;
             if (idx < kMaxModelSlots) {
                 s->ir_used[idx] = true;
                 copy_label(s->ir_names[idx], sizeof(s->ir_names[idx]), en.name);
+                if (straight_slot == 0xFFu && streq_ci(en.name, "Straight")) {
+                    straight_slot = (uint8_t)idx;
+                }
             }
         } else if (en.kind == RESONA_ENTRY_PACK) {
             if (streq_ci(en.name, "LiteAmp Pre")) s->has_pre_pack = true;
@@ -663,43 +715,23 @@ static void scan_assets(AppState *s)
         }
     }
 
-    for (uint32_t a = 0u; a < kNumAmps; ++a) {
-        uint32_t chosen = RESONA_EFFECT_AUTO_MODEL;
-        const uint8_t mapped = s->store.slot_map.amp_slot[a];
-        if (mapped < kMaxModelSlots && s->nam_used[mapped]) {
-            chosen = mapped;
-        } else {
-            for (uint32_t idx = 0u; idx < kMaxModelSlots; ++idx) {
-                if (s->nam_used[idx] && streq_ci(s->nam_names[idx], kAmps[a].name)) {
-                    chosen = idx;
-                    break;
-                }
-            }
-            if (chosen == RESONA_EFFECT_AUTO_MODEL) chosen = first_nam;
-        }
-        s->nam_entry_ids[a] = chosen;
-        if (chosen < kMaxModelSlots && s->nam_names[chosen][0]) {
-            copy_label(s->amp_display_name[a], sizeof(s->amp_display_name[a]), s->nam_names[chosen]);
-        }
+    for (uint32_t idx = 0u; idx < kMaxModelSlots; ++idx) {
+        if (s->nam_used[idx]) s->nam_avail[s->nam_avail_count++] = (uint8_t)idx;
+        if (s->ir_used[idx]) s->ir_avail[s->ir_avail_count++] = (uint8_t)idx;
     }
 
-    for (uint32_t c = 0u; c < kNumCabs; ++c) {
-        uint32_t chosen = RESONA_EFFECT_AUTO_MODEL;
-        const uint8_t mapped = s->store.slot_map.cab_slot[c];
-        if (mapped < kMaxModelSlots && s->ir_used[mapped]) {
-            chosen = mapped;
-        } else {
-            for (uint32_t idx = 0u; idx < kMaxModelSlots; ++idx) {
-                if (s->ir_used[idx] && streq_ci(s->ir_names[idx], kCabNames[c])) {
-                    chosen = idx;
-                    break;
-                }
+    if (s->nam_avail_count > 0u) {
+        const uint8_t fallback_nam = sonic_slot != 0xFFu ? sonic_slot : s->nam_avail[0];
+        for (uint8_t c = 0u; c < 2u; ++c) {
+            if (s->store.ch[c].amp >= kMaxModelSlots || !s->nam_used[s->store.ch[c].amp]) {
+                s->store.ch[c].amp = fallback_nam;
             }
-            if (chosen == RESONA_EFFECT_AUTO_MODEL) chosen = first_ir;
         }
-        s->cab_entry_ids[c] = chosen;
-        if (chosen < kMaxModelSlots && s->ir_names[chosen][0]) {
-            copy_label(s->cab_display_name[c], sizeof(s->cab_display_name[c]), s->ir_names[chosen]);
+    }
+    if (s->ir_avail_count > 0u) {
+        const uint8_t fallback_ir = straight_slot != 0xFFu ? straight_slot : s->ir_avail[0];
+        if (s->store.cab_slot >= kMaxModelSlots || !s->ir_used[s->store.cab_slot]) {
+            s->store.cab_slot = fallback_ir;
         }
     }
 }
@@ -717,9 +749,8 @@ static void set_pre_channel(const AppState *s, resona_effect_handle pre, const C
     if (!pre) return;
     g_fx.param(pre, 0u, (float)cp.gate_tenths * 0.1f);
     g_fx.param(pre, 1u, (float)cp.input_tenths * 0.1f);
-    const char *name = (s && cp.amp < kNumAmps) ? s->amp_display_name[cp.amp] : "";
-    const bool is_bass = (cp.amp == 1u && (!name[0] || streq_ci(name, "GreatBasspre"))) ||
-                         str_contains_ci(name, "bass");
+    const char *name = (s && cp.amp_enabled && cp.amp < kMaxModelSlots && s->nam_used[cp.amp]) ? s->nam_names[cp.amp] : "";
+    const bool is_bass = cp.amp_enabled && str_contains_ci(name, "bass");
     g_fx.param(pre, 2u, is_bass ? 1.0f : 0.0f);
 }
 
@@ -794,7 +825,7 @@ static void send_midi_cc(AppState *s, uint8_t cc, uint8_t val, uint32_t exclude_
 static uint8_t encode_ch_param_cc(const ChannelParams &cp, uint8_t sub_idx)
 {
     switch (sub_idx) {
-    case 0u: return cp.amp < kNumAmps ? cp.amp : 5u;
+    case 0u: return cp.amp_enabled ? (cp.amp < kMaxModelSlots ? cp.amp : kDefaultAmpSlot) : (uint8_t)kModelOff;
     case 1u: return (uint8_t)clampi(((int)cp.gate_tenths * 127 + 400) / 800, 0, 127);
     case 2u:
         if (cp.input_tenths == 0) return 85u;
@@ -868,6 +899,14 @@ static void put_u16_le(uint8_t *dst, uint16_t v)
     dst[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+static void put_u32_le(uint8_t *dst, uint32_t v)
+{
+    dst[0] = (uint8_t)(v & 0xFFu);
+    dst[1] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
 static uint8_t encode_bf_idx(int32_t bf)
 {
     return (bf <= 64) ? 0u : (bf <= 128 ? 1u : 2u);
@@ -881,10 +920,10 @@ static int32_t decode_bf_idx(uint8_t idx)
 static void send_state_sysex(AppState *s, uint32_t port)
 {
     if (!P || !P->midi_send) return;
-    uint8_t raw[76];
+    uint8_t raw[91];
     memset(raw, 0, sizeof(raw));
 
-    raw[0] = 2u;  // protocol v2 (high-resolution input_tenths & out_permille)
+    raw[0] = 3u;  // protocol v3 (30 slots, AMP/CAB ON/OFF, per-slot & per-channel accent colors)
     raw[1] = (uint8_t)((s->store.active_ch & 1u)
         | (s->muted ? 0x02u : 0u)
         | (s->store.config.bypass ? 0x04u : 0u)
@@ -893,8 +932,11 @@ static void send_state_sysex(AppState *s, uint32_t port)
         | (s->graph_ready ? 0x20u : 0u)
         | (s->in_menu ? 0x40u : 0u)
         | (s->store.midi_thru ? 0x80u : 0u));
-    raw[2] = s->store.cab;
-    raw[3] = encode_bf_idx(s->block_frames);
+    raw[2] = s->store.cab_slot < kMaxModelSlots ? s->store.cab_slot : 0u;
+    raw[3] = (uint8_t)((encode_bf_idx(s->block_frames) & 0x03u)
+        | (s->store.cab_enabled ? 0x04u : 0u)
+        | (s->store.ch[0].amp_enabled ? 0x08u : 0u)
+        | (s->store.ch[1].amp_enabled ? 0x10u : 0u));
     raw[4] = s->in_level;
     raw[5] = s->out_level;
     raw[6] = s->cpu_pct > 127u ? 127u : s->cpu_pct;
@@ -906,7 +948,7 @@ static void send_state_sysex(AppState *s, uint32_t port)
     for (int c = 0; c < 2; ++c) {
         uint8_t *p = &raw[8 + c * 10];
         const ChannelParams &cp = s->store.ch[c];
-        p[0] = cp.amp;
+        p[0] = cp.amp < kMaxModelSlots ? cp.amp : kDefaultAmpSlot;
         put_u16_le(&p[1], (uint16_t)clampi(cp.gate_tenths, 0, 800));
         put_u16_le(&p[3], (uint16_t)(int16_t)clampi(cp.input_tenths, -240, 120));
         put_u16_le(&p[5], cp.out_permille <= 1000u ? cp.out_permille : 800u);
@@ -920,8 +962,15 @@ static void send_state_sysex(AppState *s, uint32_t port)
     for (uint8_t i = 0u; i < kEqFieldCount; ++i) {
         put_u16_le(&raw[30 + i * 2u], (uint16_t)(int16_t)s->store.config.eq[i]);
     }
-    for (uint8_t i = 0u; i < kNumAmps; ++i) raw[50u + i] = s->store.slot_map.amp_slot[i];
-    for (uint8_t i = 0u; i < kNumCabs; ++i) raw[57u + i] = s->store.slot_map.cab_slot[i];
+    uint32_t nam_mask = 0u, ir_mask = 0u;
+    for (uint32_t i = 0u; i < kMaxModelSlots; ++i) {
+        if (s->nam_used[i]) nam_mask |= (1u << i);
+        if (s->ir_used[i]) ir_mask |= (1u << i);
+    }
+    put_u32_le(&raw[50], nam_mask);
+    put_u32_le(&raw[54], ir_mask);
+    raw[58] = s->store.ch_color[0];
+    raw[59] = s->store.ch_color[1];
 
     // Global settings (9 bytes at [60..68])
     int32_t v = 0;
@@ -952,7 +1001,14 @@ static void send_state_sysex(AppState *s, uint32_t port)
     for (int i = 0; i < 5; ++i) raw[70 + i] = (uint8_t)clampi((int)geq_bands[i] + 30, 0, 60);
     raw[75] = (uint8_t)clampi((int)geq_lvl + 24, 0, 48);
 
-    uint8_t msg[128];
+    // NAM per-slot default accent colors (15 bytes nibble-packed at [76..90])
+    for (uint32_t i = 0u; i < 15u; ++i) {
+        const uint8_t lo = s->store.nam_color[i * 2u] % kAccentCount;
+        const uint8_t hi = s->store.nam_color[i * 2u + 1u] % kAccentCount;
+        raw[76u + i] = (uint8_t)((lo & 0x0Fu) | ((hi & 0x0Fu) << 4));
+    }
+
+    uint8_t msg[144];
     msg[0] = 0xF0u;
     msg[1] = 0x7Du;
     msg[2] = 0x4Cu;  // 'L'
@@ -972,10 +1028,13 @@ static void send_preset_list_sysex(AppState *s, uint32_t port)
     for (uint32_t i = 0u; i < kNumPresets; ++i) {
         const TonePreset &tp = s->presets.slots[i];
         uint8_t *dst = &raw[1u + i * 16u];
-        dst[0] = tp.valid ? 1u : 0u;
-        dst[1] = tp.active_ch & 1u;
-        dst[2] = tp.cab <= kCabOff ? tp.cab : 1u;
-        dst[3] = (uint8_t)((tp.ch[0].amp & 0x0Fu) | ((tp.ch[1].amp & 0x0Fu) << 4));
+        dst[0] = (uint8_t)((tp.valid ? 1u : 0u)
+            | (tp.cab_enabled ? 2u : 0u)
+            | (tp.ch[0].amp_enabled ? 4u : 0u)
+            | (tp.ch[1].amp_enabled ? 8u : 0u));
+        dst[1] = (uint8_t)((tp.active_ch & 1u) | (((tp.ch[1].amp < kMaxModelSlots ? tp.ch[1].amp : 0u) & 0x1Fu) << 1));
+        dst[2] = tp.cab_slot < kMaxModelSlots ? tp.cab_slot : 0u;
+        dst[3] = tp.ch[0].amp < kMaxModelSlots ? tp.ch[0].amp : 0u;
         for (uint32_t j = 0u; j < kPresetNameLen; ++j) {
             const uint8_t ch = (uint8_t)tp.name[j];
             dst[4u + j] = (ch >= 0x20u && ch <= 0x7Eu) ? ch : 0u;
@@ -1007,8 +1066,8 @@ static void push_post_params(AppState *s)
     if (!s->h_post) return;
     push_post_channel_params(s);
     float cab_mode = 0.0f;
-    if (s->store.cab < kCabOff) {
-        const char *cname = s->cab_display_name[s->store.cab];
+    if (s->store.cab_enabled && s->store.cab_slot < kMaxModelSlots) {
+        const char *cname = s->ir_used[s->store.cab_slot] ? s->ir_names[s->store.cab_slot] : "";
         cab_mode = str_contains_ci(cname, "vintage") ? 2.0f : 1.0f;
     }
     g_fx.param(s->h_post, 3u, cab_mode);
@@ -1092,13 +1151,16 @@ static resona_effect_handle create_post_pack(bool *out_config_post)
 
 static void prepare_standby_nam(AppState *s)
 {
-    const uint8_t want = s->store.ch[s->store.active_ch ^ 1u].amp;
+    const ChannelParams &other = s->store.ch[s->store.active_ch ^ 1u];
+    if (!other.amp_enabled) return;
+    const uint8_t want = other.amp;
     if (!s->h_nam || s->loaded_amp == want || (s->h_standby_nam && s->standby_amp == want) ||
         s->refused_standby_amp == want) return;
     if (s->h_standby_nam && g_fx.destroy(s->h_standby_nam) != RESONA_OK) return;
 
+    const uint32_t mid = (want < kMaxModelSlots && s->nam_used[want]) ? want : RESONA_EFFECT_AUTO_MODEL;
     g_fx.clear_error();
-    s->h_standby_nam = g_fx.factory(RESONA_ENGINE_NAM, s->nam_entry_ids[want], 0u);
+    s->h_standby_nam = g_fx.factory(RESONA_ENGINE_NAM, mid, 0u);
     if (!s->h_standby_nam) {
         s->refused_standby_amp = want;
         if (P->log) {
@@ -1133,7 +1195,7 @@ static void prepare_standby_nam(AppState *s)
 
 static bool can_overlap_nam(const AppState *s)
 {
-    if (!s->h_fader[0] || !s->h_fader[1] || s->block_frames <= 0) return false;
+    if (!s->h_fader[0] || !s->h_fader[1] || !s->h_nam || s->block_frames <= 0) return false;
     resona_effects_status graph{};
     resona_effect_info nam{}, pre{};
     if (g_fx.status(&graph) != RESONA_OK || g_fx.info(s->h_nam, &nam) != RESONA_OK ||
@@ -1156,18 +1218,41 @@ static void exchange_nam_handles(AppState *s)
 // Replace the signal path without disconnecting the shared Post, capture, or backing playback.
 static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = false)
 {
-    if (!s->graph_begun || !s->h_post || (wire_amp && (!s->h_pre[0] || !s->h_pre[1] || !s->h_nam))) {
+    const uint8_t act = s->store.active_ch & 1u;
+    const bool act_amp_on = s->store.ch[act].amp_enabled != 0u;
+    const bool other_amp_on = s->store.ch[act ^ 1u].amp_enabled != 0u;
+    if (!s->graph_begun || !s->h_post || (wire_amp && (!s->h_pre[0] || !s->h_pre[1] || (act_amp_on && !s->h_nam)))) {
         return -1;
     }
 
-    const uint8_t act = s->store.active_ch & 1u;
-    const bool share_pre = s->store.ch[0].amp == s->store.ch[1].amp;
+    const bool share_pre = is_same_amp_model(s);
     const uint8_t pre_path = share_pre ? 0u : act;
-    const bool use_cab = (s->store.cab < kCabOff) && (s->h_cab != 0u);
+    const bool use_cab = (s->store.cab_enabled != 0u) && (s->h_cab != 0u);
     const uint32_t post_stage = use_cab ? s->h_cab : s->h_post;
-    const bool crossfade_nam = !share_pre && s->channel_switch == ChannelSwitch::NamOverlap;
+    const bool crossfade_nam = !share_pre && act_amp_on && other_amp_on && s->channel_switch == ChannelSwitch::NamOverlap;
     const bool has_faders = !share_pre && s->h_fader[0] && s->h_fader[1];
     const bool both = !share_pre && (crossfade_nam || (!has_faders && !s->fallback_triggered));
+
+    resona_effect_handle ch_nam[2] = {0u, 0u};
+    bool need_main_nam = false;
+    bool need_standby_nam = false;
+    if (wire_amp) {
+        for (uint8_t ch = 0u; ch < 2u; ++ch) {
+            if (!both && ch != pre_path) continue;
+            if (crossfade_nam && ch != act) {
+                ch_nam[ch] = s->h_standby_nam;
+                if (ch_nam[ch]) need_standby_nam = true;
+            } else if (s->store.ch[ch].amp_enabled != 0u) {
+                if (s->h_nam && (ch == act || share_pre || !has_faders || s->loaded_amp == s->store.ch[ch].amp)) {
+                    ch_nam[ch] = s->h_nam;
+                    need_main_nam = true;
+                } else if (s->h_standby_nam && s->standby_amp == s->store.ch[ch].amp) {
+                    ch_nam[ch] = s->h_standby_nam;
+                    need_standby_nam = true;
+                }
+            }
+        }
+    }
 
     g_fx.clear_routes();
     if (wire_amp && use_cab) {
@@ -1180,9 +1265,11 @@ static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = fals
             const int rc = g_fx.param(s->h_pre[0], kPreActiveParam, 1.0f);
             if (rc != RESONA_OK) return s->last_graph_err = rc;
         }
-        const int amp_rc = g_fx.enable(s->h_nam, true);
-        if (amp_rc != RESONA_OK) return s->last_graph_err = amp_rc;
-        if (crossfade_nam) {
+        if (need_main_nam) {
+            const int amp_rc = g_fx.enable(s->h_nam, true);
+            if (amp_rc != RESONA_OK) return s->last_graph_err = amp_rc;
+        }
+        if (need_standby_nam) {
             const int rc = g_fx.enable(s->h_standby_nam, true);
             if (rc != RESONA_OK) return s->last_graph_err = rc;
         }
@@ -1194,16 +1281,25 @@ static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = fals
         }
         for (uint8_t ch = 0u; ch < 2u; ++ch) {
             if (both || ch == pre_path) {
-                const resona_effect_handle nam = crossfade_nam && ch != act ? s->h_standby_nam : s->h_nam;
                 g_fx.connect(g_fx.Guitar, s->h_pre[ch], 1.0f);
-                g_fx.connect(s->h_pre[ch], nam, 1.0f);
-                if (has_faders) {
-                    g_fx.connect(nam, s->h_fader[ch], 1.0f);
+                if (ch_nam[ch]) {
+                    g_fx.connect(s->h_pre[ch], ch_nam[ch], 1.0f);
+                    if (has_faders) {
+                        g_fx.connect(ch_nam[ch], s->h_fader[ch], 1.0f);
+                        g_fx.connect(s->h_fader[ch], post_stage, 1.0f);
+                    }
+                } else if (has_faders) {
+                    g_fx.connect(s->h_pre[ch], s->h_fader[ch], 1.0f);
                     g_fx.connect(s->h_fader[ch], post_stage, 1.0f);
+                } else {
+                    g_fx.connect(s->h_pre[ch], post_stage, 1.0f);
                 }
             }
         }
-        if (!has_faders) g_fx.connect(s->h_nam, post_stage, 1.0f);
+        if (!has_faders) {
+            if (need_main_nam) g_fx.connect(s->h_nam, post_stage, 1.0f);
+            if (need_standby_nam) g_fx.connect(s->h_standby_nam, post_stage, 1.0f);
+        }
     }
     if (use_cab && (wire_amp || keep_cab)) {
         g_fx.connect(s->h_cab, s->h_post, 1.0f);
@@ -1228,8 +1324,9 @@ static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = fals
         s->graph_ready = wire_amp;
         s->shared_pre = wire_amp && share_pre;
         if (wire_amp && !both) g_fx.enable(s->h_pre[pre_path ^ 1u], false);
+        if (wire_amp && s->h_nam && !need_main_nam) g_fx.enable(s->h_nam, false);
         if (wire_amp && s->h_cab && !use_cab) g_fx.enable(s->h_cab, false);
-        if (s->h_standby_nam && !crossfade_nam) g_fx.enable(s->h_standby_nam, false);
+        if (s->h_standby_nam && !need_standby_nam) g_fx.enable(s->h_standby_nam, false);
     } else if (crossfade_nam) {
         g_fx.enable(s->h_standby_nam, false);
     }
@@ -1252,13 +1349,16 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
     }
 
     const uint8_t act_ch = s->store.active_ch & 1u;
+    const bool want_amp_on = s->store.ch[act_ch].amp_enabled != 0u;
     const uint8_t want_amp = s->store.ch[act_ch].amp;
+    const bool want_cab_on = s->store.cab_enabled != 0u;
+    const uint8_t want_cab = s->store.cab_slot;
 
-    const bool replace_cab = force_recreate ||
-        (s->store.cab < kCabOff && (!s->h_cab || s->loaded_cab != s->store.cab));
-    const bool need_unwire = replace_cab || !s->h_nam || s->loaded_amp != want_amp;
+    const bool replace_cab = force_recreate || (want_cab_on && (!s->h_cab || s->loaded_cab != want_cab));
+    const bool replace_amp = force_recreate || (want_amp_on && (!s->h_nam || s->loaded_amp != want_amp));
+    const bool need_unwire = replace_cab || replace_amp;
 
-    const bool share_pre = s->store.ch[0].amp == s->store.ch[1].amp;
+    const bool share_pre = is_same_amp_model(s);
     if (need_unwire || share_pre) s->channel_switch = ChannelSwitch::Idle;
     if (need_unwire && s->graph_ready) {
         if (commit_routes(s, false, !replace_cab) != RESONA_OK) {
@@ -1272,6 +1372,9 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
         if (s->h_nam) { g_fx.destroy(s->h_nam); s->h_nam = 0u; }
         if (s->h_standby_nam) { g_fx.destroy(s->h_standby_nam); s->h_standby_nam = 0u; }
         if (s->h_cab) { g_fx.destroy(s->h_cab); s->h_cab = 0u; }
+        s->loaded_amp = 0xFFu;
+        s->loaded_cab = 0xFFu;
+        s->standby_amp = 0xFFu;
         s->refused_standby_amp = 0xFFu;
     }
 
@@ -1281,33 +1384,36 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
         }
     }
 
-    if (!s->h_nam || s->loaded_amp != want_amp) {
-        if (s->h_nam) {
+    if (want_amp_on && (!s->h_nam || s->loaded_amp != want_amp)) {
+        if (s->h_standby_nam && s->standby_amp == want_amp) {
+            exchange_nam_handles(s);
+        } else {
+            if (s->h_nam) {
+                g_fx.clear_error();
+                g_fx.destroy(s->h_nam);
+                s->h_nam = 0u;
+                s->loaded_amp = 0xFFu;
+            }
+            const uint32_t mid = (want_amp < kMaxModelSlots && s->nam_used[want_amp]) ? want_amp : RESONA_EFFECT_AUTO_MODEL;
             g_fx.clear_error();
-            g_fx.destroy(s->h_nam);
-            s->h_nam = 0u;
+            s->h_nam = g_fx.factory(RESONA_ENGINE_NAM, mid, 0u);
+            s->loaded_amp = want_amp;
+            init_flat_nam(s->h_nam);
         }
-        const uint32_t mid = s->nam_entry_ids[want_amp];
-        g_fx.clear_error();
-        s->h_nam = g_fx.factory(RESONA_ENGINE_NAM, mid, 0u);
-        s->loaded_amp = want_amp;
-        init_flat_nam(s->h_nam);
     }
 
-    if (s->store.cab < kCabOff) {
-        const uint8_t want_cab = s->store.cab;
-        if (!s->h_cab || s->loaded_cab != want_cab) {
-            if (s->h_cab) {
-                g_fx.clear_error();
-                g_fx.destroy(s->h_cab);
-                s->h_cab = 0u;
-            }
-            const uint32_t cid = s->cab_entry_ids[want_cab];
+    if (want_cab_on && (!s->h_cab || s->loaded_cab != want_cab)) {
+        if (s->h_cab) {
             g_fx.clear_error();
-            s->h_cab = g_fx.factory(RESONA_ENGINE_CAB, cid, 0u);
-            s->loaded_cab = want_cab;
-            init_flat_cab(s->h_cab);
+            g_fx.destroy(s->h_cab);
+            s->h_cab = 0u;
+            s->loaded_cab = 0xFFu;
         }
+        const uint32_t cid = (want_cab < kMaxModelSlots && s->ir_used[want_cab]) ? want_cab : RESONA_EFFECT_AUTO_MODEL;
+        g_fx.clear_error();
+        s->h_cab = g_fx.factory(RESONA_ENGINE_CAB, cid, 0u);
+        s->loaded_cab = want_cab;
+        init_flat_cab(s->h_cab);
     }
 
     if (!s->h_post) {
@@ -1378,7 +1484,18 @@ static void finish_channel_switch(AppState *s)
     } else if (phase == ChannelSwitch::FadeOut) {
         const uint8_t previous = s->store.active_ch;
         s->store.active_ch = s->pending_ch;
-        if (s->h_standby_nam && s->standby_amp == s->store.ch[s->pending_ch].amp) {
+        const bool target_on = s->store.ch[s->pending_ch].amp_enabled != 0u;
+        const uint8_t target_amp = s->store.ch[s->pending_ch].amp;
+        if (!target_on) {
+            if (commit_routes(s) != RESONA_OK) {
+                s->store.active_ch = previous;
+                commit_routes(s);
+                set_toast(s, "AMP SWITCH FAILED", 2000u);
+            }
+            push_pre_active(s, 0u);
+            push_pre_active(s, 1u);
+            push_post_params(s);
+        } else if (s->h_standby_nam && s->standby_amp == target_amp) {
             exchange_nam_handles(s);
             if (commit_routes(s) != RESONA_OK) {
                 exchange_nam_handles(s);
@@ -1392,7 +1509,7 @@ static void finish_channel_switch(AppState *s)
         } else {
             // Keep the shared Post running on the temporary routes while the single NAM is replaced.
             rebuild_audio_engine(s, false);
-            if (!s->graph_ready || s->loaded_amp != s->store.ch[s->pending_ch].amp) {
+            if (!s->graph_ready || s->loaded_amp != target_amp) {
                 s->store.active_ch = previous;
                 rebuild_audio_engine(s, false);
                 set_toast(s, "AMP SWITCH FAILED", 2000u);
@@ -1422,8 +1539,10 @@ static void switch_channel(AppState *s, uint8_t next_ch)
     }
     if (s->store.active_ch == next_ch) return;
 
+    const bool next_amp_on = s->store.ch[next_ch].amp_enabled != 0u;
+    const bool cur_amp_on = s->store.ch[next_ch ^ 1u].amp_enabled != 0u;
     if (s->graph_ready && s->shared_pre && s->channel_switch == ChannelSwitch::Idle &&
-        s->loaded_amp == s->store.ch[next_ch].amp && s->loaded_amp == s->store.ch[next_ch ^ 1u].amp) {
+        is_same_amp_model(s) && (!next_amp_on || s->loaded_amp == s->store.ch[next_ch].amp)) {
         s->store.active_ch = next_ch;
         push_pre_params(s, next_ch);
         push_post_channel_params(s);
@@ -1434,12 +1553,12 @@ static void switch_channel(AppState *s, uint8_t next_ch)
         return;
     }
 
-    const bool resident_target = s->h_standby_nam && s->standby_amp == s->store.ch[next_ch].amp;
+    const bool resident_target = next_amp_on && s->h_standby_nam && s->standby_amp == s->store.ch[next_ch].amp;
     if (!s->graph_ready) {
         s->channel_switch = ChannelSwitch::Idle;
         s->store.active_ch = next_ch;
         rebuild_audio_engine(s, false);
-    } else if (resident_target && (s->channel_switch == ChannelSwitch::NamOverlap || can_overlap_nam(s))) {
+    } else if (cur_amp_on && resident_target && (s->channel_switch == ChannelSwitch::NamOverlap || can_overlap_nam(s))) {
         if (s->channel_switch != ChannelSwitch::NamOverlap) {
             s->channel_switch = ChannelSwitch::NamOverlap;
             if (commit_routes(s) != RESONA_OK) s->channel_switch = ChannelSwitch::Idle;
@@ -1466,7 +1585,8 @@ static void switch_channel(AppState *s, uint8_t next_ch)
         mark_dirty(s);
         return;
     }
-    if (resident_target || s->loaded_amp != s->store.ch[next_ch].amp || (s->h_fader[0] && s->h_fader[1])) {
+    if (resident_target || (next_amp_on && s->loaded_amp != s->store.ch[next_ch].amp) ||
+        (next_amp_on != cur_amp_on) || (s->h_fader[0] && s->h_fader[1])) {
         s->pending_ch = next_ch;
         s->switch_suppress_cc = (s->midi_tx_exclude_port == kMidiSuppressCc);
         s->channel_switch = ChannelSwitch::FadeOut;
@@ -1537,7 +1657,8 @@ static bool load_preset(AppState *s, uint8_t idx)
     if (!tp.valid) return false;
     s->store.ch[0] = tp.ch[0];
     s->store.ch[1] = tp.ch[1];
-    s->store.cab = tp.cab <= kCabOff ? tp.cab : 1u;
+    s->store.cab_slot = tp.cab_slot < kMaxModelSlots ? tp.cab_slot : kDefaultCabSlot;
+    s->store.cab_enabled = tp.cab_enabled ? 1u : 0u;
     s->store.active_ch = tp.active_ch & 1u;
     s->presets.active_preset = idx;
     s->preset_cursor = idx;
@@ -1562,7 +1683,8 @@ static void save_preset(AppState *s, uint8_t idx, const char *name, size_t name_
     idx &= 0x0Fu;
     TonePreset &tp = s->presets.slots[idx];
     tp.valid = 1u;
-    tp.cab = s->store.cab <= kCabOff ? s->store.cab : 1u;
+    tp.cab_slot = s->store.cab_slot < kMaxModelSlots ? s->store.cab_slot : kDefaultCabSlot;
+    tp.cab_enabled = s->store.cab_enabled ? 1u : 0u;
     tp.active_ch = s->store.active_ch & 1u;
     tp.ch[0] = s->store.ch[0];
     tp.ch[1] = s->store.ch[1];
@@ -1751,12 +1873,34 @@ static void advance_match(AppState *s, uint32_t ms)
     }
 }
 
+static uint8_t step_slot_list(uint8_t cur, int delta, const uint8_t *avail, uint8_t avail_count)
+{
+    if (avail_count > 0u && avail) {
+        int found = -1;
+        for (uint8_t i = 0u; i < avail_count; ++i) {
+            if (avail[i] == cur) {
+                found = (int)i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            int next = (found + delta) % (int)avail_count;
+            if (next < 0) next += (int)avail_count;
+            return avail[next];
+        }
+        return delta >= 0 ? avail[0] : avail[avail_count - 1u];
+    }
+    int next = ((int)cur + delta) % (int)kMaxModelSlots;
+    if (next < 0) next += (int)kMaxModelSlots;
+    return (uint8_t)next;
+}
+
 static void emit_focus_midi_cc(AppState *s, uint8_t focus_item)
 {
     const uint8_t act = s->store.active_ch & 1u;
     const ChannelParams &cp = s->store.ch[act];
     if (focus_item == FOC_CAB) {
-        send_midi_cc(s, 11u, s->store.cab);
+        send_midi_cc(s, 11u, s->store.cab_enabled ? s->store.cab_slot : (uint8_t)kModelOff);
         return;
     }
     const uint8_t sub = (focus_item == FOC_AMP) ? 0u : (uint8_t)(focus_item - 1u);
@@ -1767,16 +1911,21 @@ static void emit_focus_midi_cc(AppState *s, uint8_t focus_item)
 
 static void reset_focused_control(AppState *s)
 {
-    ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
+    const uint8_t act = s->store.active_ch & 1u;
+    ChannelParams &cp = s->store.ch[act];
     switch (s->focus) {
     case FOC_AMP:
-        cp.amp = (uint8_t)((cp.amp + 1u) % kNumAmps);
+        cp.amp_enabled = cp.amp_enabled ? 0u : 1u;
         rebuild_audio_engine(s, false);
         update_physical_led(s);
+        set_toast(s, cp.amp_enabled ? "AMP ON" : "AMP OFF", 700u);
+        send_midi_cc(s, (uint8_t)(act == 0u ? 36u : 46u), cp.amp_enabled ? 127u : 0u);
         break;
     case FOC_CAB:
-        s->store.cab = (uint8_t)((s->store.cab + 1u) % 4u);
+        s->store.cab_enabled = s->store.cab_enabled ? 0u : 1u;
         rebuild_audio_engine(s, false);
+        set_toast(s, s->store.cab_enabled ? "CAB ON" : "CAB OFF", 700u);
+        send_midi_cc(s, 27u, s->store.cab_enabled ? 127u : 0u);
         break;
     case FOC_GATE:
         cp.gate_tenths = 0;
@@ -1835,25 +1984,28 @@ static uint8_t enc2_accel_tier(AppState *s, int delta, uint32_t now_ms, uint8_t 
 static void adjust_focused_control(AppState *s, int delta, uint32_t now_ms = 0u)
 {
     if (delta == 0) return;
-    ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
+    const uint8_t act = s->store.active_ch & 1u;
+    ChannelParams &cp = s->store.ch[act];
     const int dir = delta > 0 ? 1 : -1;
     const uint8_t tier = (s->focus == FOC_AMP || s->focus == FOC_CAB)
         ? 0u
         : enc2_accel_tier(s, delta, now_ms, s->focus);
     switch (s->focus) {
     case FOC_AMP: {
-        int next = ((int)cp.amp + delta) % (int)kNumAmps;
-        if (next < 0) next += (int)kNumAmps;
-        cp.amp = (uint8_t)next;
+        const bool was_off = cp.amp_enabled == 0u;
+        cp.amp_enabled = 1u;
+        cp.amp = step_slot_list(cp.amp, delta, s->nam_avail, s->nam_avail_count);
         rebuild_audio_engine(s, false);
         update_physical_led(s);
+        if (was_off) send_midi_cc(s, (uint8_t)(act == 0u ? 36u : 46u), 127u);
         break;
     }
     case FOC_CAB: {
-        int next = ((int)s->store.cab + delta) % 4;
-        if (next < 0) next += 4;
-        s->store.cab = (uint8_t)next;
+        const bool was_off = s->store.cab_enabled == 0u;
+        s->store.cab_enabled = 1u;
+        s->store.cab_slot = step_slot_list(s->store.cab_slot, delta, s->ir_avail, s->ir_avail_count);
         rebuild_audio_engine(s, false);
+        if (was_off) send_midi_cc(s, 27u, 127u);
         break;
     }
     case FOC_GATE: {
@@ -2249,6 +2401,12 @@ static void draw_preset_menu(const resona_ui *ui, const AppState *s, uint16_t ac
     }
 }
 
+static const char *accent_choice_label(uint8_t id)
+{
+    if (id >= ACCENT_RED && id < ACCENT_CHOICE_COUNT) return kAccentPalette[id - 1u].name;
+    return "AUTO";
+}
+
 static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
 {
     if (s->config_page == ConfigPage::Presets) {
@@ -2280,6 +2438,8 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
         s->config_post ? "EDIT" : "VIEW",
         s->config_post ? "OPEN" : "N/A",
         s->store.midi_thru ? "ON" : "OFF",
+        accent_choice_label(s->store.ch_color[0]),
+        accent_choice_label(s->store.ch_color[1]),
         "SAVE",
         "RETURN",
     };
@@ -2293,6 +2453,8 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
         "EQ SETTINGS",
         "AUTO GAIN MATCH",
         "MIDI THRU",
+        "CH A COLOR",
+        "CH B COLOR",
         "SAVE STATE",
         "CLOSE",
     };
@@ -2326,12 +2488,11 @@ static void draw_mute_overlay(const resona_ui *ui, const AppState *s, uint16_t a
     draw_text10(ui, s, 160 - hw / 2, 112, accent, hint);
 }
 
-static void draw_channel_banner(const resona_ui *ui, const AppState *s, uint16_t amp_accent)
+static void draw_channel_banner(const resona_ui *ui, const AppState *s, uint16_t banner_col)
 {
     const uint8_t act_ch = s->store.active_ch & 1u;
     const ChannelParams &cp = s->store.ch[act_ch];
-    const bool same_amp_b = is_same_amp_ch_b(s);
-    const uint16_t banner_col = same_amp_b ? rgb565(255, 255, 255) : amp_accent;
+    const bool white_b = is_same_amp_ch_b(s);
 
     draw_box_frame(ui, 34, 38, 252, 96, rgb565(14, 17, 24), banner_col, 2);
     ui->rect(ui->ctx, 36, 40, 248, 4, banner_col);
@@ -2339,13 +2500,18 @@ static void draw_channel_banner(const resona_ui *ui, const AppState *s, uint16_t
     const char *ch_label = (act_ch == 0u) ? "CH A" : "CH B";
     draw_centered_text(ui, 160, 50, 4u, banner_col, ch_label);
 
-    const char *amp_nm = s->amp_display_name[cp.amp < kNumAmps ? cp.amp : 5u];
+    char amp_nm[20];
+    if (cp.amp_enabled) {
+        format_amp_label(s, cp.amp, amp_nm, sizeof(amp_nm));
+    } else {
+        copy_label(amp_nm, sizeof(amp_nm), "AMP OFF");
+    }
     const int32_t aw = text13_w(s, amp_nm);
-    draw_text13(ui, s, 160 - aw / 2, 90, rgb565(240, 245, 252), amp_nm);
+    draw_text13(ui, s, 160 - aw / 2, 90, cp.amp_enabled ? rgb565(240, 245, 252) : rgb565(255, 160, 60), amp_nm);
 
-    const char *sub = same_amp_b ? "SAME AMP - CH B" : "CHANNEL ACTIVE";
+    const char *sub = white_b ? "SAME AMP - CH B" : (act_ch == 1u && is_same_amp_model(s) ? "SAME AMP (CUSTOM)" : "CHANNEL ACTIVE");
     const int32_t sw = text10_w(s, sub);
-    draw_text10(ui, s, 160 - sw / 2, 112, same_amp_b ? banner_col : rgb565(150, 162, 182), sub);
+    draw_text10(ui, s, 160 - sw / 2, 112, white_b ? banner_col : rgb565(150, 162, 182), sub);
 }
 
 static void draw_main(AppState *s)
@@ -2357,7 +2523,7 @@ static void draw_main(AppState *s)
 
     const uint8_t act_ch = s->store.active_ch & 1u;
     const ChannelParams &cp = s->store.ch[act_ch];
-    const AmpModelInfo &amp_info = kAmps[cp.amp < kNumAmps ? cp.amp : 5u];
+    const AccentColorInfo amp_info = resolve_channel_color_info(s, act_ch);
     const uint16_t accent = rgb565(amp_info.r, amp_info.g, amp_info.b);
     if (s->in_menu) {
         draw_config_menu(ui, s, accent);
@@ -2366,7 +2532,7 @@ static void draw_main(AppState *s)
         return;
     }
 
-    const AmpModelInfo &other_info = kAmps[s->store.ch[act_ch ^ 1u].amp < kNumAmps ? s->store.ch[act_ch ^ 1u].amp : 5u];
+    const AccentColorInfo other_info = resolve_channel_color_info(s, act_ch ^ 1u);
     const uint16_t accent_dim = dim_rgb(amp_info.r, amp_info.g, amp_info.b, 55u);
     const uint16_t other_col = dim_rgb(other_info.r, other_info.g, other_info.b, 70u);
 
@@ -2404,19 +2570,30 @@ static void draw_main(AppState *s)
                    foc_amp ? rgb565(28, 35, 48) : rgb565(22, 27, 37),
                    foc_amp ? accent : rgb565(52, 62, 78), foc_amp ? 2 : 1);
     draw_text10(ui, s, 26, 32, foc_amp ? accent : rgb565(128, 140, 160), "AMP");
-    const char *amp_nm = s->amp_display_name[cp.amp < kNumAmps ? cp.amp : 5u];
-    if (text13_w(s, amp_nm) <= 100) {
-        draw_text13(ui, s, 54, 30, rgb565(240, 245, 252), amp_nm);
+    char amp_nm[20];
+    if (cp.amp_enabled) {
+        format_amp_label(s, cp.amp, amp_nm, sizeof(amp_nm));
     } else {
-        draw_text10(ui, s, 54, 32, rgb565(240, 245, 252), amp_nm);
+        copy_label(amp_nm, sizeof(amp_nm), "OFF");
+    }
+    const uint16_t amp_col = cp.amp_enabled ? rgb565(240, 245, 252) : rgb565(255, 160, 60);
+    if (text13_w(s, amp_nm) <= 100) {
+        draw_text13(ui, s, 54, 30, amp_col, amp_nm);
+    } else {
+        draw_text10(ui, s, 54, 32, amp_col, amp_nm);
     }
 
     draw_box_frame(ui, 164, 26, 136, 25,
                    foc_cab ? rgb565(28, 35, 48) : rgb565(22, 27, 37),
                    foc_cab ? accent : rgb565(52, 62, 78), foc_cab ? 2 : 1);
     draw_text10(ui, s, 170, 32, foc_cab ? accent : rgb565(128, 140, 160), "CAB");
-    const char *cab_nm = (s->store.cab < kCabOff) ? s->cab_display_name[s->store.cab] : kCabNames[kCabOff];
-    const uint16_t cab_col = (s->store.cab == kCabOff) ? rgb565(255, 160, 60) : rgb565(240, 245, 252);
+    char cab_nm[20];
+    if (s->store.cab_enabled) {
+        format_cab_label(s, s->store.cab_slot, cab_nm, sizeof(cab_nm));
+    } else {
+        copy_label(cab_nm, sizeof(cab_nm), "OFF");
+    }
+    const uint16_t cab_col = s->store.cab_enabled ? rgb565(240, 245, 252) : rgb565(255, 160, 60);
     if (text13_w(s, cab_nm) <= 92) {
         draw_text13(ui, s, 204, 30, cab_col, cab_nm);
     } else {
@@ -2684,6 +2861,15 @@ static void handle_menu_input(AppState *s, const resona_event &in, uint32_t now_
         send_midi_cc(s, 19u, s->store.midi_thru ? 127u : 0u);
         mark_dirty(s);
         break;
+    case MENU_CH_A_COLOR:
+    case MENU_CH_B_COLOR: {
+        const uint8_t ch = (s->menu_row == MENU_CH_A_COLOR) ? 0u : 1u;
+        s->store.ch_color[ch] = (uint8_t)((s->store.ch_color[ch] + 1u) % ACCENT_CHOICE_COUNT);
+        update_physical_led(s);
+        send_midi_cc(s, (uint8_t)(28u + ch), s->store.ch_color[ch]);
+        mark_dirty(s);
+        break;
+    }
     case MENU_COPY_CH: {
         const uint8_t src = s->store.active_ch & 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];
@@ -2720,18 +2906,13 @@ static int init(void *state, const resona_platform *platform)
     s->font13_ok = resona_font_valid(&kFontChakra13) != 0;
     s->font10_ok = resona_font_valid(&kFontChakra10) != 0;
 
-    constexpr uint32_t config_offset = offsetof(PersistentStore, config);
-    constexpr uint32_t slot_offset = offsetof(PersistentStore, slot_map);
-    if (!P->app_store_read || P->app_store_read(0u, &s->store, config_offset) != RESONA_OK) {
+    if (!P->app_store_read || P->app_store_read(0u, &s->store, offsetof(PersistentStore, config)) != RESONA_OK) {
         set_defaults(s->store);
         s->store.config = {};
-        s->store.slot_map = {};
     } else {
+        constexpr uint32_t config_offset = offsetof(PersistentStore, config);
         if (P->app_store_read(config_offset, &s->store.config, sizeof(s->store.config)) != RESONA_OK) {
             s->store.config = {};
-        }
-        if (P->app_store_read(slot_offset, &s->store.slot_map, sizeof(s->store.slot_map)) != RESONA_OK) {
-            s->store.slot_map = {};
         }
     }
     validate_store(s->store);
@@ -2809,13 +2990,18 @@ static void apply_channel_param(AppState *s, uint8_t ch, uint8_t param_idx, int 
     ch &= 1u;
     ChannelParams &cp = s->store.ch[ch];
     switch (param_idx) {
-    case 0u: {  // Amp 0..6
-        const uint8_t next = (uint8_t)clampi(value, 0, (int)kNumAmps - 1);
-        cp.amp = next;
+    case 0u: {  // Amp slot 0..29 (ON), or 30 (OFF while keeping slot)
+        if (value >= (int)kMaxModelSlots) {
+            cp.amp_enabled = 0u;
+        } else {
+            cp.amp = (uint8_t)clampi(value, 0, (int)kMaxModelSlots - 1);
+            cp.amp_enabled = 1u;
+        }
         if (ch == (s->store.active_ch & 1u)) {
             rebuild_audio_engine(s, false);
         }
         update_physical_led(s);
+        send_midi_cc(s, (uint8_t)(ch == 0u ? 36u : 46u), cp.amp_enabled ? 127u : 0u);
         break;
     }
     case 1u:  // Gate tenths 0..800
@@ -2884,7 +3070,7 @@ static void apply_ch_cc(AppState *s, uint8_t ch, uint8_t sub_idx, uint8_t val)
     int mapped = 0;
     switch (sub_idx) {
     case 0u:
-        mapped = (val < kNumAmps) ? (int)val : (int)kNumAmps - 1;
+        mapped = (val < kMaxModelSlots) ? (int)val : (int)kModelOff;
         break;
     case 1u:
         mapped = (val == 0u) ? 0 : (((int)val * 800 + 63) / 127);
@@ -2942,28 +3128,9 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
         send_state_sysex(s, port);
         break;
 
-    case 0x02u: {  // SET_SLOT_MAP: [kind(0=Amp,1=Cab), idx, slot(0..29)]
-        if (plen < 3u) break;
-        const uint8_t kind = pl[0];
-        const uint8_t idx = pl[1];
-        const uint8_t slot = pl[2];
-        if (slot < kMaxModelSlots) {
-            if (kind == 0u && idx < kNumAmps) {
-                s->store.slot_map.amp_slot[idx] = slot;
-                scan_assets(s);
-                rebuild_audio_engine(s, true);
-                update_physical_led(s);
-                mark_dirty(s);
-            } else if (kind == 1u && idx < kNumCabs) {
-                s->store.slot_map.cab_slot[idx] = slot;
-                scan_assets(s);
-                rebuild_audio_engine(s, true);
-                mark_dirty(s);
-            }
-        }
+    case 0x02u:  // Legacy SET_SLOT_MAP (deprecated; direct 30-slot selection is active)
         send_state_sysex(s, port);
         break;
-    }
 
     case 0x03u: {  // SET_EXACT_PARAM: [target_id, lo7, hi7] (14-bit signed value)
         if (plen < 3u) break;
@@ -2975,9 +3142,15 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
         } else if (id < 12u) {
             apply_channel_param(s, 1u, (uint8_t)(id - 6u), val);
         } else if (id == 12u) {
-            s->store.cab = (uint8_t)clampi(val, 0, (int)kCabOff);
+            if (val >= (int)kMaxModelSlots) {
+                s->store.cab_enabled = 0u;
+            } else if (val >= 0) {
+                s->store.cab_slot = (uint8_t)val;
+                s->store.cab_enabled = 1u;
+            }
             rebuild_audio_engine(s, false);
-            send_midi_cc(s, 11u, s->store.cab);
+            send_midi_cc(s, 27u, s->store.cab_enabled ? 127u : 0u);
+            send_midi_cc(s, 11u, s->store.cab_enabled ? s->store.cab_slot : (uint8_t)kModelOff);
             mark_dirty(s);
         } else if (id == 13u) {
             if (!matching(s)) switch_channel(s, val ? 1u : 0u);
@@ -2998,6 +3171,28 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
                 send_midi_cc(s, 19u, next ? 127u : 0u);
                 mark_dirty(s);
             }
+        } else if (id == 37u || id == 38u) {
+            const uint8_t ch = (id == 37u) ? 0u : 1u;
+            const uint8_t next = val ? 1u : 0u;
+            s->store.ch[ch].amp_enabled = next;
+            if (ch == (s->store.active_ch & 1u)) rebuild_audio_engine(s, false);
+            update_physical_led(s);
+            send_midi_cc(s, (uint8_t)(ch == 0u ? 36u : 46u), next ? 127u : 0u);
+            send_midi_cc(s, (uint8_t)(ch == 0u ? 30u : 40u), encode_ch_param_cc(s->store.ch[ch], 0u));
+            mark_dirty(s);
+        } else if (id == 39u) {
+            s->store.cab_enabled = val ? 1u : 0u;
+            rebuild_audio_engine(s, false);
+            send_midi_cc(s, 27u, s->store.cab_enabled ? 127u : 0u);
+            send_midi_cc(s, 11u, s->store.cab_enabled ? s->store.cab_slot : (uint8_t)kModelOff);
+            mark_dirty(s);
+        } else if (id == 40u || id == 41u) {
+            const uint8_t ch = (id == 40u) ? 0u : 1u;
+            const uint8_t next = (uint8_t)clampi(val, 0, (int)ACCENT_CHOICE_COUNT - 1);
+            s->store.ch_color[ch] = next;
+            update_physical_led(s);
+            send_midi_cc(s, (uint8_t)(28u + ch), next);
+            mark_dirty(s);
         }
         break;
     }
@@ -3061,6 +3256,23 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
         break;
     }
 
+    case 0x0Au: {  // SET_NAM_COLOR: [slot(0..29 | 0x7F=reset_all), color(0..4)]
+        if (plen < 1u) break;
+        if (pl[0] == 0x7Fu) {
+            for (uint32_t i = 0u; i < kMaxModelSlots; ++i) s->store.nam_color[i] = kDefaultSlotColors[i];
+            save_store(s);
+            update_physical_led(s);
+            mark_dirty(s);
+        } else if (plen >= 2u && pl[0] < kMaxModelSlots && pl[1] < kAccentCount) {
+            s->store.nam_color[pl[0]] = pl[1];
+            save_store(s);
+            update_physical_led(s);
+            mark_dirty(s);
+        }
+        send_state_sysex(s, port);
+        break;
+    }
+
     default:
         break;
     }
@@ -3103,8 +3315,10 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
     if (status == 0xC0u) {
         if (d1 <= 1u) {
             if (!matching(s)) switch_channel(s, d1);
-        } else if (d1 >= 2u && d1 <= 8u) {
+        } else if (d1 >= 2u && d1 <= 31u) {
             apply_channel_param(s, s->store.active_ch, 0u, (int)(d1 - 2u));
+        } else if (d1 == 32u) {
+            apply_channel_param(s, s->store.active_ch, 0u, (int)kModelOff);
         }
         return;
     }
@@ -3113,7 +3327,12 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
     if (d1 == 10u || d1 == 64u || d1 == 80u) {
         if (!matching(s)) switch_channel(s, d2 >= 64u ? 1u : 0u);
     } else if (d1 == 11u) {
-        s->store.cab = (d2 <= kCabOff) ? d2 : kCabOff;
+        if (d2 >= kMaxModelSlots) {
+            s->store.cab_enabled = 0u;
+        } else {
+            s->store.cab_slot = d2;
+            s->store.cab_enabled = 1u;
+        }
         rebuild_audio_engine(s, false);
         mark_dirty(s);
     } else if (d1 == 12u) {
@@ -3130,6 +3349,27 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
             s->store.midi_thru = next;
             mark_dirty(s);
         }
+    } else if (d1 == 26u) {
+        const uint8_t act = s->store.active_ch & 1u;
+        s->store.ch[act].amp_enabled = (d2 >= 64u) ? 1u : 0u;
+        rebuild_audio_engine(s, false);
+        update_physical_led(s);
+        mark_dirty(s);
+    } else if (d1 == 27u) {
+        s->store.cab_enabled = (d2 >= 64u) ? 1u : 0u;
+        rebuild_audio_engine(s, false);
+        mark_dirty(s);
+    } else if (d1 == 28u || d1 == 29u) {
+        const uint8_t ch = (uint8_t)(d1 - 28u);
+        s->store.ch_color[ch] = (d2 < ACCENT_CHOICE_COUNT) ? d2 : ACCENT_AUTO;
+        update_physical_led(s);
+        mark_dirty(s);
+    } else if (d1 == 36u || d1 == 46u) {
+        const uint8_t ch = (d1 == 36u) ? 0u : 1u;
+        s->store.ch[ch].amp_enabled = (d2 >= 64u) ? 1u : 0u;
+        if (ch == (s->store.active_ch & 1u)) rebuild_audio_engine(s, false);
+        update_physical_led(s);
+        mark_dirty(s);
     } else if (d1 == 15u) {
         const uint8_t src = (d2 < 64u) ? 0u : 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];

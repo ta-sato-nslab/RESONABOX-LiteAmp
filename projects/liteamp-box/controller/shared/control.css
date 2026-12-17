@@ -273,3 +273,31 @@ details summary {
   justify-content: space-between;
 }
 details summary::-webkit-details-marker { display: none; }
+.btn.off-state {
+  border-color: #ffa03c;
+  background: rgba(255, 160, 60, 0.16);
+  color: #ffa03c;
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.model-row .field {
+  flex: 1;
+  min-width: 0;
+}
+.color-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.color-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: 600 11px/1.2 var(--mono);
+  color: var(--muted);
+}

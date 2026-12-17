@@ -40,7 +40,10 @@
           <span>CH A · RHYTHM / CLEAN</span>
           <span id="badgeCh0">ACTIVE</span>
         </div>
-        <div id="ampGrid0" class="seg-grid"></div>
+        <div class="model-row">
+          <button id="btnAmpOn0" class="btn sm" type="button">AMP: ON</button>
+          <select id="ampSelect0" class="field" aria-label="Channel A AMP slot"></select>
+        </div>
         <div id="knobs0" class="knobs-wrap"></div>
         <div class="ch-foot">
           <button id="btnCopyAB" class="btn sm" type="button">COPY A → B</button>
@@ -52,7 +55,10 @@
           <span>CH B · LEAD / DRIVE</span>
           <span id="badgeCh1">STANDBY</span>
         </div>
-        <div id="ampGrid1" class="seg-grid"></div>
+        <div class="model-row">
+          <button id="btnAmpOn1" class="btn sm" type="button">AMP: ON</button>
+          <select id="ampSelect1" class="field" aria-label="Channel B AMP slot"></select>
+        </div>
         <div id="knobs1" class="knobs-wrap"></div>
         <div class="ch-foot">
           <button id="btnCopyBA" class="btn sm" type="button">COPY B → A</button>
@@ -77,9 +83,16 @@
         </div>
       </div>
 
-      <div class="card" aria-label="Cab and Auto Gain Match">
-        <div class="card-title"><span>SHARED CAB IR &amp; AUTO GAIN MATCH</span></div>
-        <div id="cabGrid" class="seg-grid"></div>
+      <div class="card" aria-label="Cab, Accent Colors and Auto Gain Match">
+        <div class="card-title"><span>SHARED CAB IR, COLORS &amp; GAIN MATCH</span></div>
+        <div class="model-row">
+          <button id="btnCabOn" class="btn sm" type="button">CAB: ON</button>
+          <select id="cabSelect" class="field" aria-label="Shared Cab IR slot"></select>
+        </div>
+        <div class="color-grid">
+          <label class="color-pick">CH A COLOR <select id="chColor0" class="field"></select></label>
+          <label class="color-pick">CH B COLOR <select id="chColor1" class="field"></select></label>
+        </div>
         <div class="match-bar">
           <button id="btnMatchB" class="btn sm" type="button">MATCH (A基準→B)</button>
           <button id="btnMatchA" class="btn sm" type="button">MATCH (B基準→A)</button>

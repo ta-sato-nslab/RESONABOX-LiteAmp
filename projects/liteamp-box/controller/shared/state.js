@@ -1,8 +1,17 @@
 import {
-  CC, DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES,
+  CC, DEFAULT_SLOT_COLORS,
   applyIncomingStandardMidi, decodeLiteAmpSysEx, encodeCC, encodeDeletePreset, encodeExactParam,
   encodeGetPresets, encodeGetState, encodeLoadPreset, encodeSavePresetNamed,
+  isSameAmpChB, resolveChannelColor,
 } from './protocol.js';
+
+function makeEmptySlots(prefix) {
+  return Array.from({ length: 30 }, (_, slot) => ({
+    slot,
+    used: false,
+    name: `${prefix} ${String(slot + 1).padStart(2, '0')}`,
+  }));
+}
 
 function makeDefaultState() {
   return {
@@ -14,7 +23,8 @@ function makeDefaultState() {
     graphReady: true,
     inMenu: false,
     midiThru: false,
-    cab: 1,
+    cabSlot: 28,
+    cabEnabled: true,
     blockFrames: 64,
     inLevel: 0,
     outLevel: 0,
@@ -23,12 +33,14 @@ function makeDefaultState() {
     matchTargetCh: 1,
     activePreset: 0,
     ch: [
-      { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
-      { amp: 5, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
+      { amp: 28, ampEnabled: true, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
+      { amp: 28, ampEnabled: true, gateTenths: 220, inputTenths: 60, outPermille: 800, colorPct: 25, delayPct: 35 },
     ],
     eq: [120, 0, 4000, 0, 350, 0, 10, 1800, 0, 10],
-    ampSlots: [23, 24, 25, 26, 27, 28, 29],
-    cabSlots: [27, 28, 29],
+    chColor: [0, 0],
+    namColor: [...DEFAULT_SLOT_COLORS],
+    namUsedMask: 0,
+    irUsedMask: 0,
   };
 }
 
@@ -37,9 +49,12 @@ function makeDefaultPresets() {
     index: i,
     valid: i === 0,
     activeCh: 0,
-    cab: 1,
-    ch0Amp: 5,
-    ch1Amp: 5,
+    cabSlot: 28,
+    cabEnabled: true,
+    ch0Amp: 28,
+    ch1Amp: 28,
+    ch0AmpEnabled: true,
+    ch1AmpEnabled: true,
     name: i === 0 ? 'INIT' : `PRESET ${String(i + 1).padStart(2, '0')}`,
   }));
 }
@@ -50,6 +65,8 @@ export class LiteAmpState extends EventTarget {
   transport = null;
   state = makeDefaultState();
   presets = makeDefaultPresets();
+  namSlots = makeEmptySlots('NAM');
+  irSlots = makeEmptySlots('IR');
   selectedPreset = 0;
   _timers = new Map();
   _onToast = null;
@@ -67,26 +84,57 @@ export class LiteAmpState extends EventTarget {
     if (this._onToast && msg) this._onToast(msg);
   }
 
+  setModelNames(models) {
+    if (models?.nam?.length) {
+      this.namSlots = models.nam.map((m, slot) => ({
+        slot,
+        used: !!m.used,
+        name: m.name || `NAM ${String(slot + 1).padStart(2, '0')}`,
+      }));
+    }
+    if (models?.ir?.length) {
+      this.irSlots = models.ir.map((m, slot) => ({
+        slot,
+        used: !!m.used,
+        name: m.name || `IR ${String(slot + 1).padStart(2, '0')}`,
+      }));
+    }
+    this.emitChange();
+  }
+
+  _syncMasks(st) {
+    if (st.namUsedMask) {
+      for (let i = 0; i < 30; i++) {
+        const used = ((st.namUsedMask >>> i) & 1) !== 0;
+        this.namSlots[i].used = used;
+        if (!this.namSlots[i].name) this.namSlots[i].name = `NAM ${String(i + 1).padStart(2, '0')}`;
+      }
+    }
+    if (st.irUsedMask) {
+      for (let i = 0; i < 30; i++) {
+        const used = ((st.irUsedMask >>> i) & 1) !== 0;
+        this.irSlots[i].used = used;
+        if (!this.irSlots[i].name) this.irSlots[i].name = `IR ${String(i + 1).padStart(2, '0')}`;
+      }
+    }
+  }
+
   isSameAmpChB() {
-    const ch0 = this.state.ch[0]?.amp;
-    const ch1 = this.state.ch[1]?.amp;
-    return this.state.activeCh === 1 && ch0 === ch1;
+    return isSameAmpChB(this.state);
   }
 
   accentColor(ch = this.state.activeCh) {
-    if ((ch & 1) === 1 && this.state.ch[0]?.amp === this.state.ch[1]?.amp) {
-      return '#ffffff';
-    }
-    const amp = this.state.ch[ch & 1]?.amp ?? 5;
-    return (DEFAULT_AMP_PALETTE[amp] || DEFAULT_AMP_PALETTE[5]).color;
+    return resolveChannelColor(this.state, ch).hex;
   }
 
-  ampName(idx) {
-    return (DEFAULT_AMP_PALETTE[idx] || DEFAULT_AMP_PALETTE[0]).defaultName;
+  ampName(slot) {
+    const s = Math.max(0, Math.min(29, Number(slot) || 0));
+    return this.namSlots[s]?.name || `NAM ${String(s + 1).padStart(2, '0')}`;
   }
 
-  cabName(idx) {
-    return DEFAULT_CAB_NAMES[idx] || 'OFF';
+  cabName(slot) {
+    const s = Math.max(0, Math.min(29, Number(slot) || 0));
+    return this.irSlots[s]?.name || `IR ${String(s + 1).padStart(2, '0')}`;
   }
 
   receive(bytes) {
@@ -95,6 +143,7 @@ export class LiteAmpState extends EventTarget {
       if (msg.type === 'state') {
         const prevPreset = this.state.activePreset;
         this.state = msg;
+        this._syncMasks(msg);
         if (prevPreset !== msg.activePreset) this.selectedPreset = msg.activePreset;
         this.emitChange();
       } else if (msg.type === 'presets') {
@@ -155,11 +204,43 @@ export class LiteAmpState extends EventTarget {
     return immediate ? this.send(pkt) : this.sendThrottled(`ch_${c}_${paramIdx}`, pkt);
   }
 
-  setCab(cabIdx) {
-    const next = Math.max(0, Math.min(3, cabIdx));
-    this.state.cab = next;
+  setAmpSlot(ch, slot) {
+    const c = ch & 1;
+    const next = Math.max(0, Math.min(29, Number(slot) || 0));
+    this.state.ch[c].amp = next;
+    this.state.ch[c].ampEnabled = true;
+    this.emitChange();
+    return this.send(encodeExactParam(c * 6, next));
+  }
+
+  setAmpEnabled(ch, on) {
+    const c = ch & 1;
+    this.state.ch[c].ampEnabled = !!on;
+    this.emitChange();
+    return this.send(encodeExactParam(37 + c, on ? 1 : 0));
+  }
+
+  setCab(cabSlot) {
+    const next = Math.max(0, Math.min(29, Number(cabSlot) || 0));
+    this.state.cabSlot = next;
+    this.state.cabEnabled = true;
     this.emitChange();
     return this.send(encodeExactParam(12, next));
+  }
+
+  setCabEnabled(on) {
+    this.state.cabEnabled = !!on;
+    this.emitChange();
+    return this.send(encodeExactParam(39, on ? 1 : 0));
+  }
+
+  setChColor(ch, colorId) {
+    const c = ch & 1;
+    const v = Math.max(0, Math.min(5, Number(colorId) || 0));
+    if (!this.state.chColor) this.state.chColor = [0, 0];
+    this.state.chColor[c] = v;
+    this.emitChange();
+    return this.send(encodeExactParam(40 + c, v));
   }
 
   setMute(on) {

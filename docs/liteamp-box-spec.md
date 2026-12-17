@@ -263,3 +263,16 @@ PC 版の「左右端メーター＋上段 AMP/CAB＋中段ノブ一列＋下段
 - [use-factory.ps1](../scripts/use-factory.ps1): 純正Appに復帰（スマホ Lab Control / 通常プリセット運用）
 - [update-liteamp-post.ps1](../scripts/update-liteamp-post.ps1): Pre/Post 差し替えと再インストール
 - [deploy-liteamp.ps1](../scripts/deploy-liteamp.ps1): PC テスト、実機導入、プリセットとグラフの照合。`-Action ProbeNam` で一時診断を行い、元の LiteAmp を復元
+
+---
+
+### 設計改訂（全 30 スロット直接選択・KNOB 即時 ON/OFF・5 色アクセント & 同梱バイナリ配布）
+- **背景**: Resona Lab からの Box App 通常インストールでは既存の NAM / IR スロットは保護され、付属モデルが自動書き込みされない（本体既設スロットで起動する）制約を踏まえ、固定 7 NAM / 3 CAB 枠および `SlotMapSettings` を廃止して、本体ストレージ上の振る舞いと一致する設計へ刷新。
+- **全 30 スロット直接選択 & KNOB クリック即時 ON/OFF**:
+  - `FSW` 回転で実機に存在する全 NAM スロット（1〜30）／全 IR スロット（1〜30）を昇順に選択可能（空スロットは自動スキップ）。
+  - `AMP` または `CAB` フォーカス中に **`KNOB` を短押しすると、現在スロットを保持したまま即座に `ON ↔ OFF` を切り替え**（内部ハンドルを維持するため復帰も即時）。
+- **5 色アクセントパレット・チャンネル別色設定・スロット別デフォルト色**:
+  - パレットを **赤 / 青 / 緑 / 黄色 / 紫** の 5 色に統一し、全 30 スロットへ擬似ランダム配列を初期割り当て（Web ユーティリティからスロット単位の変更・リセットが可能、`SET_NAM_COLOR 0x0A`）。
+  - `SETTINGS` に **`CH A COLOR` / `CH B COLOR`**（`AUTO / RED / BLUE / GREEN / YELLOW / PURPLE`）を追加。`AUTO` かつ 1/2ch が同モデル（または両方 `AMP OFF`）のときは CH B を白色強調し、ユーザー側で明示的に色を設定した場合は同モデルでもユーザー設定色を優先表示する。
+- **同梱モデルバイナリ管理**:
+  - 生の `.nam` / `.wav` はリポジトリから除外し、変換済みバイナリ（`web/assets/models/nam/*.na2l` および `web/assets/models/ir/*.bin`、`manifest.json`）のみを Web ユーティリティに同梱。Web ツールから空きスロット自動配置または任意スロット上書きで個別／一括書き込み可能。
