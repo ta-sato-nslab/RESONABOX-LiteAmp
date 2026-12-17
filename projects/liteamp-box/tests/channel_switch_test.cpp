@@ -1306,6 +1306,48 @@ int main() {
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x0A, 0x7F, 0xF7}, RESONA_MIDI_USB);  // 全リセット
         assert(s.store.nam_color[28] == kDefaultSlotColors[28]);
 
+        // 5. Key Lock (メイン画面で KNOB 長押し ON/OFF 切替、ロック中の KNOB/FSW 回転・KNOB 単押し遮断)
+        s.focus = FOC_INPUT;
+        const int16_t locked_in_before = s.store.ch[0].input_tenths;
+        const uint8_t locked_amp_en_before = s.store.ch[0].amp_enabled;
+        selector(s, RESONA_EVENT_LONG);  // Key Lock ON
+        assert(s.key_locked && std::string(s.toast) == "Key Locked" && s.toast_warn);
+
+        // ロック中に KNOB 回転 -> focus 変化せず Key Locked 表示
+        s.toast[0] = '\0';
+        s.toast_until_ms = 0u;
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.focus == FOC_INPUT && std::string(s.toast) == "Key Locked" && s.toast_warn);
+
+        // ロック中に KNOB 単押し・ダブルクリック -> 値変化せず Key Locked 表示
+        s.toast[0] = '\0';
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.store.ch[0].input_tenths == locked_in_before && std::string(s.toast) == "Key Locked");
+        s.focus = FOC_AMP;  // internal check only
+        s.toast[0] = '\0';
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.store.ch[0].amp_enabled == locked_amp_en_before && std::string(s.toast) == "Key Locked");
+
+        // ロック中に FSW 回転 -> モデル/値変化せず Key Locked 表示
+        s.focus = FOC_INPUT;
+        s.toast[0] = '\0';
+        customize(s, RESONA_EVENT_TURN, 2);
+        assert(s.store.ch[0].input_tenths == locked_in_before && std::string(s.toast) == "Key Locked");
+
+        // FSW 単押しのチャンネル切替 (CH A <-> CH B) はロック中でも許可
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, kChannelSwitchHoldMs + 5u);
+        assert(s.store.active_ch == 1u);
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, kChannelSwitchHoldMs + 5u);
+        assert(s.store.active_ch == 0u);
+
+        // KNOB 長押しで解除 -> 操作可能に戻る
+        selector(s, RESONA_EVENT_LONG);
+        assert(!s.key_locked && std::string(s.toast) == "Key Unlocked" && !s.toast_warn);
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.focus == FOC_OUTPUT);
+
         use_model_catalog = false;
     }
     assert(reboots == 0);

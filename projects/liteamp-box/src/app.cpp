@@ -7,10 +7,11 @@
 //   Guitar -> [CH B: liteamp-pre -> Factory NAM] /
 //
 // Controls (Main View):
-//   Enc1 (SELECTOR)  turn: move focus (AMP -> CAB -> GATE -> INPUT -> OUTPUT -> COLOR -> DELAY)
-//                    click: reset focused knob to default (or cycle AMP/CAB forward)
+//   Enc1 (KNOB)      turn: move focus (AMP -> CAB -> GATE -> INPUT -> OUTPUT -> COLOR -> DELAY)
+//                    click: toggle AMP/CAB ON/OFF or reset focused knob to default
 //                    double-click: save both channels & settings to persistent app storage
-//   Enc2 (CUSTOMIZE) turn: adjust focused parameter / model immediately
+//                    long-press: toggle Key Lock ON/OFF (blocks Enc1 & Enc2 turn)
+//   Enc2 (FSW)       turn: adjust focused parameter / model immediately
 //                    click: fade between CH A and CH B
 //                    long-press: open Config (operated with Enc1)
 #include <stdint.h>
@@ -242,6 +243,7 @@ struct AppState {
 
     // UI & performance state
     uint8_t focus;        // FocusItem
+    bool key_locked;
     bool in_menu;
     uint8_t menu_row;
     ConfigPage config_page;
@@ -288,6 +290,7 @@ struct AppState {
     uint32_t clip_until_ms;
     uint32_t ch_banner_until_ms;
     uint32_t toast_until_ms;
+    bool toast_warn;
     char toast[28];
 
     bool font13_ok;
@@ -413,7 +416,7 @@ static void format_output_db(char *dst, size_t cap, uint16_t permille, bool with
              with_unit ? " dB" : "");
 }
 
-static void set_toast(AppState *s, const char *msg, uint32_t dur_ms = 1200u)
+static void set_toast(AppState *s, const char *msg, uint32_t dur_ms = 1200u, bool warn_style = false)
 {
     uint32_t i = 0u;
     while (msg && msg[i] && i < sizeof(s->toast) - 1u) {
@@ -422,6 +425,7 @@ static void set_toast(AppState *s, const char *msg, uint32_t dur_ms = 1200u)
     }
     s->toast[i] = '\0';
     s->toast_until_ms = s->now_ms + dur_ms;
+    s->toast_warn = warn_style;
     s->dirty = true;
 }
 
@@ -1096,7 +1100,7 @@ static void init_flat_cab(resona_effect_handle h)
 static resona_effect_handle create_pre_pack()
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.2.1");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.3.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.pre");
@@ -1115,7 +1119,7 @@ static resona_effect_handle create_pre_pack()
 static resona_effect_handle create_post_pack(bool *out_config_post)
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.2.1");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.3.0");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.post");
@@ -2101,6 +2105,16 @@ static void draw_box_frame(const resona_ui *ui, int32_t x, int32_t y, int32_t w,
     ui->rect(ui->ctx, x + w - thick, y, thick, h, border);
 }
 
+static void draw_lock_icon(const resona_ui *ui, int32_t x, int32_t y, uint16_t col, uint16_t bg)
+{
+    // 11x12 padlock glyph: rounded top shackle + solid body + keyhole
+    ui->rect(ui->ctx, x + 3, y, 5, 2, col);
+    ui->rect(ui->ctx, x + 2, y + 1, 2, 4, col);
+    ui->rect(ui->ctx, x + 7, y + 1, 2, 4, col);
+    ui->rect(ui->ctx, x + 1, y + 5, 9, 7, col);
+    ui->rect(ui->ctx, x + 5, y + 7, 1, 3, bg);
+}
+
 static void draw_vertical_meter(const resona_ui *ui, int32_t x, uint8_t level, bool clip_hold, uint16_t accent, uint16_t accent_dim)
 {
     // 10 segments from y=24 down to y=148 (height 124)
@@ -2563,9 +2577,17 @@ static void draw_main(AppState *s)
         draw_text10(ui, s, 163, 7, rgb565(12, 15, 20), "CH B");
     }
 
+    if (s->key_locked) {
+        const uint16_t lock_col = rgb565(255, 184, 60);
+        const uint16_t lock_bg = rgb565(34, 26, 14);
+        draw_box_frame(ui, 279, 5, 21, 17, lock_bg, lock_col, 1);
+        draw_lock_icon(ui, 284, 7, lock_col, lock_bg);
+    }
+
     // 4. AMP & Shared CAB selector boxes (y=26..52)
-    const bool foc_amp = (s->focus == FOC_AMP);
-    const bool foc_cab = (s->focus == FOC_CAB);
+    const bool show_focus = !s->key_locked;
+    const bool foc_amp = show_focus && (s->focus == FOC_AMP);
+    const bool foc_cab = show_focus && (s->focus == FOC_CAB);
     draw_box_frame(ui, 20, 26, 138, 25,
                    foc_amp ? rgb565(28, 35, 48) : rgb565(22, 27, 37),
                    foc_amp ? accent : rgb565(52, 62, 78), foc_amp ? 2 : 1);
@@ -2636,15 +2658,15 @@ static void draw_main(AppState *s)
     const int32_t ky = 84;
 
     draw_knob_dial(ui, s, kKnobX[0], ky, (float)cp.gate_tenths / 800.0f,
-                   s->focus == FOC_GATE, false, "GATE", v_gate, accent, accent_dim);
+                   show_focus && s->focus == FOC_GATE, false, "GATE", v_gate, accent, accent_dim);
     draw_knob_dial(ui, s, kKnobX[1], ky, (float)(cp.input_tenths + 240) / 360.0f,
-                   s->focus == FOC_INPUT, true, "INPUT", v_in, accent, accent_dim);
+                   show_focus && s->focus == FOC_INPUT, true, "INPUT", v_in, accent, accent_dim);
     draw_knob_dial(ui, s, kKnobX[2], ky, (float)cp.out_permille / 1000.0f,
-                   s->focus == FOC_OUTPUT, false, "OUTPUT", v_out, accent, accent_dim);
+                   show_focus && s->focus == FOC_OUTPUT, false, "OUTPUT", v_out, accent, accent_dim);
     draw_knob_dial(ui, s, kKnobX[3], ky, (float)(cp.color_pct + 100) / 200.0f,
-                   s->focus == FOC_COLOR, true, "COLOR", v_col, accent, accent_dim);
+                   show_focus && s->focus == FOC_COLOR, true, "COLOR", v_col, accent, accent_dim);
     draw_knob_dial(ui, s, kKnobX[4], ky, (float)cp.delay_pct / 100.0f,
-                   s->focus == FOC_DELAY, false, "DELAY", v_dly, accent, accent_dim);
+                   show_focus && s->focus == FOC_DELAY, false, "DELAY", v_dly, accent, accent_dim);
 
     // 6. Bottom status bar (y=151..169)
     ui->rect(ui->ctx, 18, 150, 284, 1, rgb565(38, 46, 58));
@@ -2659,10 +2681,16 @@ static void draw_main(AppState *s)
     // Center toast or control hint
     if (s->toast_until_ms > s->now_ms && s->toast[0]) {
         const int32_t tw = text10_w(s, s->toast);
-        ui->rect(ui->ctx, 156 - tw / 2 - 6, 152, tw + 12, 15, accent);
+        const uint16_t tbg = s->toast_warn ? rgb565(255, 184, 60) : accent;
+        ui->rect(ui->ctx, 156 - tw / 2 - 6, 152, tw + 12, 15, tbg);
         draw_text10(ui, s, 156 - tw / 2, 153, rgb565(12, 15, 20), s->toast);
     } else if (!s->graph_ready && s->graph_begun) {
         draw_text10(ui, s, 72, 153, rgb565(255, 170, 60), "SIMULATOR / PACK PREVIEW");
+    } else if (s->key_locked) {
+        const char *mode_tag = s->shared_pre ? "2CH:SHARED" : (s->h_standby_nam ? "2 NAM" : "1 NAM");
+        draw_text10(ui, s, 68, 153, rgb565(255, 192, 92), "HOLD KNOB:UNLOCK FSW:A/B");
+        const int32_t mw = text10_w(s, mode_tag);
+        draw_text10(ui, s, 298 - mw, 153, accent_dim, mode_tag);
     } else {
         const char *mode_tag = s->shared_pre ? "2CH:SHARED" : (s->h_standby_nam ? "2 NAM" : "1 NAM");
         draw_text10(ui, s, 68, 153, rgb565(118, 130, 148), "KNOB:SEL FSW:A/B HOLD:CFG");
@@ -3446,6 +3474,20 @@ static void event(void *state, const resona_app_event *ev)
             if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_CLICK) toggle_mute(s);
             return;
         }
+        if (in.input == RESONA_INPUT_SELECTOR && in.kind == RESONA_EVENT_LONG) {
+            s->ch_banner_until_ms = 0u;
+            s->key_locked = !s->key_locked;
+            set_toast(s, s->key_locked ? "Key Locked" : "Key Unlocked", 1400u, s->key_locked);
+            return;
+        }
+        if (s->key_locked &&
+            ((in.input == RESONA_INPUT_SELECTOR &&
+              (in.kind == RESONA_EVENT_TURN || in.kind == RESONA_EVENT_CLICK || in.kind == RESONA_EVENT_DOUBLE)) ||
+             (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_TURN))) {
+            s->ch_banner_until_ms = 0u;
+            set_toast(s, "Key Locked", 1200u, true);
+            return;
+        }
         if (s->ch_banner_until_ms > s->now_ms &&
             (in.kind == RESONA_EVENT_TURN || in.kind == RESONA_EVENT_CLICK || in.kind == RESONA_EVENT_DOUBLE)) {
             s->ch_banner_until_ms = 0u;
@@ -3592,7 +3634,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "1.2.1",
+    "org.nslab.liteamp-box", "LiteAmp", "1.3.0",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

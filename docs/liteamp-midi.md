@@ -1,6 +1,6 @@
 # LiteAmp Box 外部 MIDI アサイン & Web ユーティリティ仕様
 
-対象: `LiteAmp Box v1.2.1` (`org.nslab.liteamp-box`) / `LiteAmp Post v1.2.1` / HTML ユーティリティ (`web/`)
+対象: `LiteAmp Box v1.3.0` (`org.nslab.liteamp-box`) / `LiteAmp Post v1.3.0` / HTML ユーティリティ (`web/`)
 
 ## 1. 送受信・Thru 仕様
 - **受信ポート**: USB MIDI・Bluetooth MIDI (BLE-MIDI)・UART MIDI すべてを受信。
