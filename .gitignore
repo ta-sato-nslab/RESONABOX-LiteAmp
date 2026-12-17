@@ -1,4 +1,4 @@
-﻿# LiteAmp 関連のみ管理する（許可リスト方式）
+# LiteAmp 関連のみ管理する（許可リスト方式）
 /*
 !/.gitignore
 !/README.md
@@ -11,11 +11,15 @@
 !/scripts/update-liteamp-post.ps1
 !/scripts/use-liteamp.ps1
 !/scripts/use-factory.ps1
+!/scripts/deploy-liteamp.ps1
+!/scripts/deploy-liteamp.ps1
 !/projects/
 /projects/*
 !/projects/liteamp-pre/
 !/projects/liteamp-post/
 !/projects/liteamp-box/
+!/projects/liteamp-tuner/
+!/projects/liteamp-nam-lite/
 !/library/
 /library/*
 !/library/nam/
@@ -29,6 +33,14 @@
 !/library/rpk/custom/
 /library/rpk/custom/*
 !/library/rpk/custom/LiteAmp-*.rpk
+
+# 断念した試作（チューナー / NAM 2基並列）の検証コードは含めない
+/projects/liteamp-tuner/
+/projects/liteamp-nam-lite/
+projects/liteamp-box/tests/dual_nam_probe.cpp
+projects/liteamp-box/tests/meter_probe_*.cpp
+projects/liteamp-box/tests/test-meter-transport.ps1
+projects/liteamp-box/tests/verify-preset-tuner-route.ps1
 
 # ビルド生成物（rpk配布物は library/rpk/custom に別途置く）
 build/
