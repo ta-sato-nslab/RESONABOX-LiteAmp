@@ -280,7 +280,7 @@ export function openDemoTransport({ onMessage } = {}) {
   slots[12][0] = { name: '2x12 Demo', bytes: synthIr(70, 140) };
 
   const state = {
-    activeCh: 0, muted: false, configBypass: false, eqEnabled: false, sharedPre: true, graphReady: true,
+    activeCh: 0, muted: false, configBypass: false, eqEnabled: false, midiThru: false, sharedPre: true, graphReady: true,
     cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
       { amp: 5, gateTenths: 0, inputTenths: -80, outPermille: 830, colorPct: 0, delayPct: 15 },
@@ -305,7 +305,7 @@ export function openDemoTransport({ onMessage } = {}) {
     const raw = new Uint8Array(76);
     const dv = new DataView(raw.buffer);
     raw[0] = 2;
-    raw[1] = (state.activeCh & 1) | (state.muted ? 2 : 0) | (state.configBypass ? 4 : 0) | (state.eqEnabled ? 8 : 0) | 0x30;
+    raw[1] = (state.activeCh & 1) | (state.muted ? 2 : 0) | (state.configBypass ? 4 : 0) | (state.eqEnabled ? 8 : 0) | 0x30 | (state.midiThru ? 0x80 : 0);
     raw[2] = state.cab;
     raw[3] = state.blockFrames <= 64 ? 0 : (state.blockFrames <= 128 ? 1 : 2);
     raw[4] = 4; raw[5] = 5; raw[6] = 74;
@@ -398,7 +398,7 @@ export function openDemoTransport({ onMessage } = {}) {
     };
     if (op === 0x01) {
       const str = (t) => { const b = enc(t); return [b.length, ...b]; };
-      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.2.0'), ...str('')]));
+      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.2.1'), ...str('')]));
     }
     if (op === 0xa3) {
       const sub = pl[0], d = pl.subarray(1);
@@ -502,6 +502,8 @@ export function openDemoTransport({ onMessage } = {}) {
             const k = keys[id - 27];
             state.global[k] = (k === 'bypass' || k === 'loopback' || k === 'btEnable') ? (val !== 0) : val;
             if (k === 'blockFrames') state.blockFrames = val;
+          } else if (id === 36) {
+            state.midiThru = val !== 0;
           }
         } else if (cmd === 0x04) {
           const dec = unpack7(pl);
@@ -553,6 +555,9 @@ export function openDemoTransport({ onMessage } = {}) {
           setTimeout(() => { if (state.matchPhase === 3) { state.matchPhase = 4; emit(buildSnapshot()); } }, 950);
           setTimeout(() => { if (state.matchPhase === 4) { state.matchPhase = 5; emit(buildSnapshot()); } }, 1400);
         }
+      } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 19) {
+        state.midiThru = bytes[2] >= 64;
+        emit(buildSnapshot());
       } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 102) {
         emit(buildSnapshot());
       }

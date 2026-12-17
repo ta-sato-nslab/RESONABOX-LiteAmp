@@ -1,10 +1,13 @@
 # LiteAmp Box 外部 MIDI アサイン & Web ユーティリティ仕様
 
-対象: `LiteAmp Box v0.9.3` (`org.nslab.liteamp-box`) / `LiteAmp Post v0.9.1` / HTML ユーティリティ (`web/`)
+対象: `LiteAmp Box v1.2.1` (`org.nslab.liteamp-box`) / `LiteAmp Post v1.2.1` / HTML ユーティリティ (`web/`)
 
-## 1. 受信仕様
+## 1. 送受信・Thru 仕様
 - **受信ポート**: USB MIDI・Bluetooth MIDI (BLE-MIDI)・UART MIDI すべてを受信。
 - **受信チャンネル**: 本体設定 `RESONA_SETTING_MIDI_CHANNEL` に従う（`0 = OMNI` 全チャンネル受信、`1..16` = 指定チャンネルのみ）。カスタム SysEx はチャンネル非依存で常に受信。
+- **MIDI 出力（CC 送信）**: 本体のエンコーダ操作・CH 切替・プリセット切替・EQ 編集等を行うと、該当 CC（`CC 10..19`, `30..35`, `40..45`, `50..60`, `98`）を USB / BLE / UART ポートへ出力します（送信チャンネルは `RESONA_SETTING_MIDI_CHANNEL`、`OMNI` 時は CH 1）。SysEx からの操作時は送信元以外のポートへ送信し、標準 MIDI 入力由来の変更では二重送信を抑止します。
+- **MIDI Thru（`SETTINGS > MIDI THRU` / 既定 OFF）**: ON の場合、非 SysEx の通常 MIDI メッセージをチャンネルフィルタ前の状態で受信ポート以外の 2 ポートへそのまま転送します（受信元へのループバックおよび SysEx の転送は行いません）。
+- **リアルタイム状態同期**: `GET_STATE (0x01)` または `CC 102` を送ったポート（USB / BLE 複数同時可）を購読登録し、パラメータ変化・メーター変化時に最新の `STATE_SNAPSHOT (0x11)` を自動配信します。また Creator Lab コントローラ／Web ユーティリティは標準 MIDI CC / PC の受信にも対応しています。
 
 ## 2. Program Change (PC) アサイン
 
@@ -28,6 +31,7 @@
 | `16` | Auto Gain Match | `0`=キャンセル / `1`=補正解除 / `2`・`64..95`=A基準でB調整 / `3`・`96..127`=B基準でA調整 | |
 | `17` | Preset Load | `0..15` でプリセット `P01..P16` を呼出（2ch + Cab + ActiveCH のみ） | 空スロット・Gain Match中は無視 |
 | `18` | Preset Save | `0..15` で現在トーンを `P01..P16` へ保存（既存名維持/未命名時デフォルト） | |
+| `19` | MIDI Thru | `0..63`=OFF / `64..127`=ON | 非 SysEx メッセージを他ポートへ透過転送 |
 | `64`, `80` | Active CH (互換) | `0..63`=CH A / `64..127`=CH B | `CC 10` の別名 |
 | `81` | Mute トグル (互換) | `64..127` でトグル | |
 | `102` | 全状態 SysEx 要求 | 任意の値で `STATE_SNAPSHOT (0x11)` を返信 | 双方向同期開始 |
@@ -39,7 +43,7 @@
 | `+0` | `20` | `30` | `40` | AMP 枠選択 | `0..6` (枠1〜7、6超は枠7にクランプ) |
 | `+1` | `21` | `31` | `41` | Noise Gate | `0`=OFF、`1..127` → `-79..-0 dB` (`gate_tenths 0..800`) |
 | `+2` | `22` | `32` | `42` | Input Gain | `0..127` → `-24.0..+12.0 dB` (`val=85` が `0.0 dB`) |
-| `+3` | `23` | `33` | `43` | Output Level | `0..127` → OutputTaper `0..100` (`val=102` が `0.0 dB`) |
+| `+3` | `23` | `33` | `43` | Output Level | `0..127` → OutputTaper `0..1000` permille (`val=102` が `0.0 dB`) |
 | `+4` | `24` | `34` | `44` | Color | `0..127` → `-100..+100%` (`val=64` が `OFF (0%)`) |
 | `+5` | `25` | `35` | `45` | Analog Delay | `0..127` → `0..100%` (`val=0` が `OFF`) |
 
@@ -87,15 +91,16 @@
 | `0x07` | Host → Box | `SAVE_PRESET_NAMED` | `[idx(0..15), ascii...]`（最大12文字）。現在 2ch+Cab+ActiveCH を保存し `0x11` と `0x12` を返信 |
 | `0x08` | Host → Box | `LOAD_PRESET` | `[idx(0..15)]`。保存済みプリセットを呼び出し `0x11` と `0x12` を返信（EQ/SlotMap は維持） |
 | `0x09` | Host → Box | `DELETE_PRESET` | `[idx(0..15)]`。該当スロットを空に初期化し `0x12` を返信 |
-| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(70 bytes)`。App状態・GainMatch進行(`raw[7]` bit0..3=phase, bit4=target_ch)・`active_preset`(`raw[15]` `0..15`)・CH A/B・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
+| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(76 bytes)` (protocol v2)。App状態 (`raw[1]` bit7=`midi_thru`)・GainMatch進行 (`raw[7]` bit0..3=phase, bit4=target_ch, bit5=trim_active, bit6=rec_valid, `raw[28..29]`=rec_permille)・`active_preset`(`raw[17]` `0..15`)・CH A/B (`10B/ch`, `input_tenths` & `out_permille`)・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
 | `0x12` | Box → Host | `PRESET_LIST` | `pack7(257 bytes)`。`raw[0]`=`active_preset(0..15)`、以降 16×16B (`[valid, active_ch, cab, ch0_amp|(ch1_amp<<4), name[12]]`) |
 
 ### `SET_EXACT_PARAM (0x03)` の `target_id` 一覧
-- `0..5`: CH A (`0:amp, 1:gate_tenths, 2:input_half, 3:out_norm, 4:color_pct, 5:delay_pct`)
+- `0..5`: CH A (`0:amp, 1:gate_tenths(0..800), 2:input_tenths(-240..120), 3:out_permille(0..1000), 4:color_pct(-100..100), 5:delay_pct(0..100)`)
 - `6..11`: CH B（同順）
 - `12`: Shared Cab (`0..3`) / `13`: Active CH (`0..1`) / `14`: Mute (`0..1`) / `15`: Config Bypass (`0..1`) / `16`: 4-Band EQ Enable (`0..1`)
 - `17..26`: Post 4-Band EQ (`eq[0..9]`, 実値そのまま)
 - `27..35`: Global Settings (`RESONA_SETTING_VOLUME(1)..BLOCK_FRAMES(9)`)
+- `36`: MIDI Thru (`0=OFF, 1=ON`)
 
 ---
 

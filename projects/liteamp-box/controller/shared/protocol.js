@@ -37,6 +37,8 @@ export const CC = Object.freeze({
   GAIN_MATCH: 16,
   PRESET_LOAD: 17,
   PRESET_SAVE: 18,
+  MIDI_THRU: 19,
+  CH_ACTIVE_BASE: 20,
   CH_A_BASE: 30,
   CH_B_BASE: 40,
   EQ_ENABLE: 50,
@@ -145,6 +147,77 @@ export function formatEqValue(field, val) {
   return (val * 0.1).toFixed(1);
 }
 
+export function stepChannelParam(spec, curVal, dir) {
+  const d = dir >= 0 ? 1 : -1;
+  const cur = Number(curVal ?? spec.def);
+  let step = spec.step ?? 1;
+  if (spec.key === 'outPermille') {
+    step = (cur >= 800 && (cur > 800 || d > 0)) ? 1 : 3;
+  }
+  return Math.max(spec.min, Math.min(spec.max, Math.round(cur + d * step)));
+}
+
+function mapCcToChannelParam(chObj, subIdx, val) {
+  const v = Math.max(0, Math.min(127, val | 0));
+  if (subIdx === 0) chObj.amp = Math.min(6, v);
+  else if (subIdx === 1) chObj.gateTenths = v === 0 ? 0 : Math.round((v * 800) / 127);
+  else if (subIdx === 2) chObj.inputTenths = v === 85 ? 0 : Math.round((v * 360) / 127) - 240;
+  else if (subIdx === 3) chObj.outPermille = v === 102 ? 800 : Math.round((v * 1000) / 127);
+  else if (subIdx === 4) chObj.colorPct = v === 64 ? 0 : Math.round((v * 200) / 127) - 100;
+  else if (subIdx === 5) chObj.delayPct = Math.round((v * 100) / 127);
+}
+
+export function applyIncomingStandardMidi(state, bytes) {
+  if (!state || !bytes || bytes.length < 2 || bytes[0] === 0xf0) return false;
+  const status = bytes[0] & 0xf0;
+  const d1 = bytes[1] & 0x7f;
+  const d2 = bytes.length >= 3 ? (bytes[2] & 0x7f) : 0;
+
+  if (status === 0xc0) {
+    if (d1 <= 1) {
+      state.activeCh = d1;
+      return true;
+    }
+    if (d1 >= 2 && d1 <= 8) {
+      state.ch[state.activeCh & 1].amp = d1 - 2;
+      return true;
+    }
+    return false;
+  }
+  if (status !== 0xb0 || bytes.length < 3) return false;
+
+  if (d1 === 10 || d1 === 64 || d1 === 80) state.activeCh = d2 >= 64 ? 1 : 0;
+  else if (d1 === 11) state.cab = Math.min(3, d2);
+  else if (d1 === 12) state.muted = d2 >= 64;
+  else if (d1 === 13) state.configBypass = d2 >= 64;
+  else if (d1 === 15) {
+    const src = d2 < 64 ? 0 : 1;
+    state.ch[src ^ 1] = { ...state.ch[src] };
+  } else if (d1 === 17 || d1 === 18) state.activePreset = d2 & 0x0f;
+  else if (d1 === 19) state.midiThru = d2 >= 64;
+  else if (d1 >= 20 && d1 <= 25) mapCcToChannelParam(state.ch[state.activeCh & 1], d1 - 20, d2);
+  else if (d1 >= 30 && d1 <= 35) mapCcToChannelParam(state.ch[0], d1 - 30, d2);
+  else if (d1 >= 40 && d1 <= 45) mapCcToChannelParam(state.ch[1], d1 - 40, d2);
+  else if (d1 === 50) state.eqEnabled = d2 >= 64;
+  else if (d1 >= 51 && d1 <= 60) {
+    const idx = d1 - 51;
+    const spec = EQ_FIELDS[idx];
+    if (!spec) return false;
+    if (spec.unit === 'Hz') {
+      state.eq[idx] = Math.round(spec.min * Math.pow(spec.max / spec.min, d2 / 127));
+    } else if (spec.unit === 'dB') {
+      state.eq[idx] = d2 === 64 ? 0 : Math.round((d2 * 48) / 127) - 24;
+    } else {
+      state.eq[idx] = 3 + Math.round((d2 * 77) / 127);
+    }
+  } else if (d1 === 81 && d2 >= 64) {
+    state.muted = !state.muted;
+  } else {
+    return false;
+  }
+  return true;
+}
+
 // 14-bit signed SysEx SET_EXACT_PARAM (cmd = 0x03)
 export function encodeExactParam(targetId, value) {
   const v = Math.round(value) & 0x3fff;
@@ -245,6 +318,7 @@ export function decodeLiteAmpSysEx(bytes) {
       sharedPre: (flags & 0x10) !== 0,
       graphReady: (flags & 0x20) !== 0,
       inMenu: (flags & 0x40) !== 0,
+      midiThru: (flags & 0x80) !== 0,
       cab: raw[2],
       blockFrames: bfList[raw[3]] ?? 64,
       inLevel: raw[4],
@@ -284,6 +358,7 @@ export function decodeLiteAmpSysEx(bytes) {
     sharedPre: (flags & 0x10) !== 0,
     graphReady: (flags & 0x20) !== 0,
     inMenu: (flags & 0x40) !== 0,
+    midiThru: false,
     cab: raw[2],
     blockFrames: bfList[raw[3]] ?? 64,
     inLevel: raw[4],

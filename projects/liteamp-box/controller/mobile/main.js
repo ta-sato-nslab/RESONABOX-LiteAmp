@@ -1,7 +1,8 @@
 import { CH_KNOB_SPECS, DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES } from '../shared/protocol.js';
 import { LiteAmpState } from '../shared/state.js';
 import {
-  bindConnection, buildEqBandControls, matchStatusText, paintRange, syncEqInputs,
+  bindConnection, buildEqBandControls, createChannelKnobRow, matchStatusText,
+  syncChannelKnobRow, syncEqInputs, syncPresetSelect,
 } from '../shared/ui-helpers.js';
 
 const $ = (id) => document.getElementById(id);
@@ -40,26 +41,9 @@ function initStatic() {
 
   const knobsList = $('knobsList');
   CH_KNOB_SPECS.forEach((sp) => {
-    const row = document.createElement('div');
-    row.className = 'knob-row';
-    row.innerHTML =
-      `<span class="knob-label">${sp.label}</span>` +
-      `<input type="range" min="${sp.min}" max="${sp.max}" step="${sp.step}">` +
-      `<span class="knob-val"></span>`;
-    const inp = row.querySelector('input');
-    const valEl = row.querySelector('.knob-val');
-    inp.addEventListener('input', () => {
-      const v = Number(inp.value);
-      paintRange(inp);
-      valEl.textContent = sp.fmt(v);
-      state.setChannelParam(state.state.activeCh, sp.idx, sp.key, v);
-    });
-    inp.addEventListener('dblclick', () => {
-      if (!state.connected) return;
-      state.setChannelParam(state.state.activeCh, sp.idx, sp.key, sp.def, true);
-    });
-    knobsList.appendChild(row);
-    knobControls.push({ spec: sp, inp, valEl });
+    const item = createChannelKnobRow(sp, () => state.state.activeCh, state);
+    knobsList.appendChild(item.row);
+    knobControls.push(item);
   });
 
   const eqInputs = buildEqBandControls($('eqList'), state);
@@ -74,6 +58,7 @@ function initStatic() {
   $('btnMatchB').addEventListener('click', () => state.startGainMatch(1));
   $('btnMatchA').addEventListener('click', () => state.startGainMatch(0));
   $('btnMatchClear').addEventListener('click', () => state.clearGainMatch());
+  $('btnMidiThru').addEventListener('click', () => state.setMidiThru(!state.state.midiThru));
   $('btnEqToggle').addEventListener('click', () => state.setEqEnabled(!state.state.eqEnabled));
   $('btnEqRefresh').addEventListener('click', () => state.refresh());
 
@@ -133,24 +118,13 @@ function render() {
     btn.disabled = !on;
     btn.classList.toggle('active', st.cab === i);
   });
-  knobControls.forEach(({ spec, inp, valEl }) => {
-    const v = cp[spec.key];
-    inp.disabled = !on;
-    inp.value = String(v);
-    paintRange(inp);
-    valEl.textContent = spec.fmt(v);
+  knobControls.forEach((item) => {
+    syncChannelKnobRow(item, cp[item.spec.key], on);
   });
 
   const sel = $('presetSelect');
-  sel.disabled = !on;
+  syncPresetSelect(sel, state);
   const curIdx = state.selectedPreset & 0x0f;
-  sel.innerHTML = '';
-  state.presets.forEach((p, i) => {
-    const tag = p.valid ? p.name : '(Empty)';
-    const mark = i === st.activePreset ? '* ' : '';
-    sel.add(new Option(`${mark}P${String(i + 1).padStart(2, '0')} · ${tag}`, String(i)));
-  });
-  sel.value = String(curIdx);
   $('activePresetBadge').textContent = `P${String(st.activePreset + 1).padStart(2, '0')}`;
   if (document.activeElement !== $('presetName')) {
     const curPreset = state.presets[curIdx];
@@ -158,9 +132,11 @@ function render() {
   }
   ['presetName', 'btnLoadPreset', 'btnSavePreset', 'btnDelPreset',
    'btnCopyAB', 'btnCopyBA', 'btnSaveBox', 'btnMatchB', 'btnMatchA',
-   'btnMatchClear', 'btnEqToggle', 'btnEqRefresh'].forEach((id) => {
+   'btnMatchClear', 'btnMidiThru', 'btnEqToggle', 'btnEqRefresh'].forEach((id) => {
     $(id).disabled = !on;
   });
+  $('btnMidiThru').classList.toggle('active', !!st.midiThru);
+  $('btnMidiThru').textContent = st.midiThru ? 'MIDI THRU: ON' : 'MIDI THRU: OFF';
 
   $('matchStatus').textContent = matchStatusText(st);
   $('matchStatus').classList.toggle('warn', st.matchPhase >= 1 && st.matchPhase <= 4);

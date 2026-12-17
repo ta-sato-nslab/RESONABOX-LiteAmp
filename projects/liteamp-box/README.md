@@ -8,7 +8,7 @@
   Comments like this one are not shown on the page.
 -->
 
-**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`1.2.0`) and **LiteAmp Post** (`1.2.0`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller**, full external MIDI support, and a full-featured **Web Utility** hosted on GitHub Pages (<https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>).
+**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`1.2.1`) and **LiteAmp Post** (`1.2.1`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller**, full external MIDI support, and a full-featured **Web Utility** hosted on GitHub Pages (<https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>).
 
 ![LiteAmp](images/hero.png)
 
@@ -17,7 +17,7 @@
 - **Please back up your RESONA BOX NAM / IR slots before loading custom models**:
   LiteAmp does not use isolated model storage; it directly references shared **NAM slots (default: 24–30)** and **Cab IR slots (default: 28–30)** on your RESONA BOX. Loading or swapping custom NAM captures or Cab IRs for LiteAmp will **overwrite those slots on the device**, so please back up your existing models and presets in Resona Lab before installing or modifying slots.
 - **Bundled Modules & Existing Presets**:
-  **LiteAmp Pre (`1.2.0`)** and **LiteAmp Post (`1.2.0`)** are installed automatically alongside the Box App when deployed from Resona Lab, without wiping your existing factory/user presets (`1–50`).
+  **LiteAmp Pre (`1.2.1`)** and **LiteAmp Post (`1.2.1`)** are installed automatically alongside the Box App when deployed from Resona Lab, without wiping your existing factory/user presets (`1–50`).
 
 ## Key Features
 
@@ -30,8 +30,8 @@
 - **16 Dedicated 2-Channel Tone Presets (`P01`–`P16`)**:
   Store, recall, and delete 16 LiteAmp-specific presets (`P01`–`P16`) holding both channels and shared Cab settings inside App storage (with 12-character ASCII naming via the Controller or MIDI SysEx).
 - **Custom Pre / Post DSP Stages**:
-  - **LiteAmp Pre (`1.2.0`)**: 1-knob noise gate tuned for unamplified guitar input (`OFF`, `-79` to `0 dB`), fine `0.1 dB`-step Input Gain (`-24.0` to `+12.0 dB`), and gain-linked Pre-NAM EQ.
-  - **LiteAmp Post (`1.2.0`)**: High-resolution **OUTPUT** taper, **COLOR** tone shaper (`-100%` to `+100%`), 1-knob analog-voiced **DELAY** (`0`–`100%`), shared 4-Band Parametric Post EQ, plus a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF to eliminate silent/gated DC offset and ultrasonic cab self-oscillation.
+  - **LiteAmp Pre (`1.2.1`)**: 1-knob noise gate tuned for unamplified guitar input (`OFF`, `-79` to `0 dB`), fine `0.1 dB`-step Input Gain (`-24.0` to `+12.0 dB`), and gain-linked Pre-NAM EQ.
+  - **LiteAmp Post (`1.2.1`)**: High-resolution **OUTPUT** taper, **COLOR** tone shaper (`-100%` to `+100%`), 1-knob analog-voiced **DELAY** (`0`–`100%`), shared 4-Band Parametric Post EQ, plus a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF to eliminate silent/gated DC offset and ultrasonic cab self-oscillation.
 - **Auto Gain Match (`A -> B` / `B -> A`)**:
   Choose either `CH A` as reference (`MATCH A->B`) or `CH B` as reference (`MATCH B->A`), play the same phrase on both channels, and LiteAmp live-trims the target channel up to `±24 dB` and displays a dedicated full-screen `MATCH RESULT` view with the recommended `OUTPUT` setting (`FSW:SET OUT` applies it directly to the target channel; `CLEAR` resets compensation).
 - **Live & Studio Utilities**:
@@ -105,12 +105,14 @@ LiteAmp responds to standard MIDI Program Change and Control Change messages (ho
 | `CC 15` | `0–63` / `64–127` | Copy tone (`A -> B` / `B -> A`) |
 | `CC 16` | `0` / `1` / `2` / `3` | Auto Gain Match (`0`: Stop, `1`: Clear, `2`: Start `A->B`, `3`: Start `B->A`) |
 | `CC 17` / `CC 18` | `0–15` | Load (`17`) / Save (`18`) Preset `P01`–`P16` |
+| `CC 19` | `0–63` / `64–127` | MIDI Thru OFF / ON (forwards non-SysEx MIDI across USB / BLE / UART) |
 | `CC 20–25` | `0–127` | Active CH: `AMP` (`20`), `GATE` (`21`), `INPUT` (`22`), `OUTPUT` (`23`), `COLOR` (`24`), `DELAY` (`25`) |
 | `CC 30–35` / `CC 40–45` | `0–127` | Direct `CH A` (`30–35`) / `CH B` (`40–45`) knobs |
 | `CC 50` / `CC 51–60` | `0–127` | 4-Band Post EQ Enable (`50`) / Freq, Gain, Q parameters (`51–60`) |
 
 ## Changes
 
+- **1.2.1** — Swapped main-screen `OUT` (left) and `IN` (right) meters to match physical RESONA BOX jack orientation and removed the top-right latency badge; added standard MIDI CC output on knob/channel/mute/EQ/preset edits, configurable `SETTINGS > MIDI THRU` (`OFF` / `ON`, `CC 19`, SysEx `id=36`), multi-port real-time SysEx sync, standard MIDI CC/PC reception in the Creator Lab Controller & Web Utility, drag-safe slider sync, and `-`/`+` fine-step buttons.
 - **1.2.0** — Added square (1:1) cover artwork for Creator Lab cards, featured the widescreen hero banner at the top of the README, and updated project metadata.
 - **1.1.0** — Upgraded `INPUT` (`0.1 dB` steps) and `OUTPUT` (`0.1%` permille taper) resolution with 4-tier velocity-sensitive `FSW` encoder acceleration; reworked on-device Auto Gain Match to unmute live audio during `SETTINGS` measurement, support `±24 dB` compensation, and show a full-screen `MATCH RESULT` screen with the recommended target `OUTPUT` value (`FSW:SET OUT`); updated MIDI SysEx to protocol v2 across Box/Controller/Web Utility and streamlined the Web Utility by removing the CH A/B Auto Gain Match panel (keeping browser-side IR Gain Match).
 - **1.0.0** — Initial public release for RESONA BOX (2-channel NAM amp simulator with low-lag same-amp switching, 16 presets, shared Cab IR / OFF, 1-second switch banner with white same-amp CH B accent & LED, LiteAmp Pre/Post 1.0.0 DSP modules, Auto Gain Match A↔B, 4-Band Post EQ, built-in Creator Lab Mobile/Web Controller, external MIDI support, and online Web Utility).

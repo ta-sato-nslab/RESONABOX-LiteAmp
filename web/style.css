@@ -171,6 +171,24 @@ body {
   align-items: center;
   gap: 10px;
 }
+.knob-row.has-step {
+  grid-template-columns: 104px 24px 1fr 24px 72px;
+  gap: 6px;
+}
+.knob-step {
+  background: #1a2230;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  height: 24px;
+  padding: 0;
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.knob-step:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .knob-row label { color: var(--muted); font-weight: 600; font-size: 12px; }
 .knob-val { text-align: right; font-family: Consolas, monospace; font-size: 12px; color: var(--text); }
 input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }

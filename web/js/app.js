@@ -1,7 +1,7 @@
 // LiteAmp Utility UI ロジック (USB MIDI / Chrome BLE-MIDI / Demo 対応)
 import {
   DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC,
-  outputPermilleToDb, encodeExactParam, encodeGetState, encodeSetSlotMap,
+  outputPermilleToDb, stepChannelParam, applyIncomingStandardMidi, encodeExactParam, encodeGetState, encodeSetSlotMap,
   encodeSetGlobalEq, encodeRescanModels, encodeGetPresets, encodeSavePresetNamed,
   encodeLoadPreset, encodeDeletePreset, encodeCC, decodeLiteAmpSysEx,
 } from './liteamp-midi.js';
@@ -17,6 +17,15 @@ import { getLang, setLang, t, applyStaticI18n } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const activeDrags = new WeakSet();
+
+function trackRangeDrag(inp) {
+  inp.addEventListener('pointerdown', () => activeDrags.add(inp));
+  const end = () => activeDrags.delete(inp);
+  inp.addEventListener('pointerup', end);
+  inp.addEventListener('pointercancel', end);
+  inp.addEventListener('blur', end);
+}
 
 // 標準 Rock 参考値 (48kHz 1024サンプル実測値)
 const DEFAULT_ROCK_REF = { energy: 4.72243 };
@@ -26,7 +35,7 @@ const app = {
   bridge: null,
   deviceInfo: null,
   state: {
-    activeCh: 0, muted: false, configBypass: false, eqEnabled: false,
+    activeCh: 0, muted: false, configBypass: false, eqEnabled: false, midiThru: false,
     cab: 1, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
     matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
@@ -132,7 +141,9 @@ function handleIncomingMidi(bytes) {
   // LiteAmp 状態スナップショット / プリセット一覧 (F0 7D 4C 41 11 / 12 ...)
   const msg = decodeLiteAmpSysEx(bytes);
   if (msg?.type === 'state') {
+    const prevPreset = app.state.activePreset;
     app.state = msg;
+    if (prevPreset !== msg.activePreset) app.selectedPreset = msg.activePreset;
     addLog('RX', bytes, 'STATE_SNAPSHOT');
     renderAll();
     return;
@@ -140,8 +151,16 @@ function handleIncomingMidi(bytes) {
   if (msg?.type === 'presets') {
     app.presets = msg.slots;
     app.state.activePreset = msg.activePreset;
+    app.selectedPreset = msg.activePreset;
     addLog('RX', bytes, 'PRESET_LIST');
     renderPresetBar();
+    return;
+  }
+  const prevPreset = app.state.activePreset;
+  if (applyIncomingStandardMidi(app.state, bytes)) {
+    if (prevPreset !== app.state.activePreset) app.selectedPreset = app.state.activePreset;
+    addLog('RX', bytes, 'MIDI_SYNC');
+    renderAll();
     return;
   }
   addLog('RX', bytes);
@@ -230,9 +249,25 @@ function buildStaticControls() {
     wrap.innerHTML = '';
     CH_KNOB_SPECS.forEach((sp) => {
       const row = document.createElement('div');
-      row.className = 'knob-row';
-      row.innerHTML = `<label>${sp.label}</label><input type="range" id="ch${ch}_${sp.key}" min="${sp.min}" max="${sp.max}" step="${sp.step}"><span class="knob-val" id="val_ch${ch}_${sp.key}"></span>`;
+      row.className = 'knob-row has-step';
+      row.innerHTML =
+        `<label>${sp.label}</label>` +
+        `<button type="button" class="knob-step" aria-label="${sp.label} down">-</button>` +
+        `<input type="range" id="ch${ch}_${sp.key}" min="${sp.min}" max="${sp.max}" step="${sp.step}">` +
+        `<button type="button" class="knob-step" aria-label="${sp.label} up">+</button>` +
+        `<span class="knob-val" id="val_ch${ch}_${sp.key}"></span>`;
       const inp = row.querySelector('input');
+      const [btnDec, btnInc] = row.querySelectorAll('.knob-step');
+      trackRangeDrag(inp);
+      const nudge = (dir) => {
+        const next = stepChannelParam(sp, app.state.ch[ch]?.[sp.key] ?? sp.def, dir);
+        app.state.ch[ch][sp.key] = next;
+        inp.value = next;
+        $(`val_ch${ch}_${sp.key}`).textContent = sp.fmt(next);
+        sendMidi(encodeExactParam(ch * 6 + sp.idx, next), `CH${ch ? 'B' : 'A'} ${sp.label}=${next}`);
+      };
+      btnDec.addEventListener('click', () => nudge(-1));
+      btnInc.addEventListener('click', () => nudge(1));
       inp.addEventListener('input', () => {
         const val = Number(inp.value);
         app.state.ch[ch][sp.key] = val;
@@ -263,6 +298,7 @@ function buildStaticControls() {
       if (f.log) {
         row.innerHTML = `<label>${f.label}</label><input type="range" id="eqf_${idx}" min="0" max="1000" step="1"><span class="knob-val" id="val_eqf_${idx}"></span>`;
         const inp = row.querySelector('input');
+        trackRangeDrag(inp);
         inp.addEventListener('input', () => {
           const t = Number(inp.value) / 1000;
           const hz = Math.round(f.min * Math.pow(f.max / f.min, t));
@@ -279,6 +315,7 @@ function buildStaticControls() {
       } else {
         row.innerHTML = `<label>${f.label}</label><input type="range" id="eqf_${idx}" min="${f.min}" max="${f.max}" step="1"><span class="knob-val" id="val_eqf_${idx}"></span>`;
         const inp = row.querySelector('input');
+        trackRangeDrag(inp);
         inp.addEventListener('input', () => {
           const val = Number(inp.value);
           app.state.eq[idx] = val;
@@ -322,6 +359,7 @@ function buildGlobalTab() {
     { key: 'btVolume', exactId: 33, type: 'range', min: 0, max: 100, label: 'Bluetooth Volume', fmt: (v) => `${v}%` },
     { key: 'midiChannel', exactId: 34, type: 'select', label: t('global.midiChannel'),
       opts: [{ v: 0, t: t('global.omni') }, ...Array.from({ length: 16 }, (_, i) => ({ v: i + 1, t: `CH ${i + 1}` }))] },
+    { key: 'midiThru', exactId: 36, type: 'bool', stateRoot: 'root', label: t('global.midiThru') },
     { key: 'blockFrames', exactId: 35, type: 'select', label: t('global.blockFrames'),
       opts: [{ v: 64, t: '64 (~3.8 ms)' }, { v: 128, t: '128 (~6.5 ms)' }, { v: 256, t: '256 (~11.8 ms)' }] },
   ];
@@ -331,6 +369,7 @@ function buildGlobalTab() {
     if (sp.type === 'range') {
       row.innerHTML = `<label>${sp.label}</label><input type="range" id="g_${sp.key}" min="${sp.min}" max="${sp.max}" step="1"><span class="knob-val" id="vg_${sp.key}"></span>`;
       const inp = row.querySelector('input');
+      trackRangeDrag(inp);
       inp.addEventListener('input', () => {
         const val = Number(inp.value);
         app.state.global[sp.key] = val;
@@ -341,7 +380,11 @@ function buildGlobalTab() {
       row.innerHTML = `<label>${sp.label}</label><label class="toggle"><input type="checkbox" id="g_${sp.key}"><span>ON / OFF</span></label><span></span>`;
       const chk = row.querySelector('input');
       chk.addEventListener('change', () => {
-        app.state.global[sp.key] = chk.checked;
+        if (sp.stateRoot === 'root') {
+          app.state[sp.key] = chk.checked;
+        } else {
+          app.state.global[sp.key] = chk.checked;
+        }
         sendMidi(encodeExactParam(sp.exactId, chk.checked ? 1 : 0), `GLOBAL ${sp.key}=${chk.checked}`);
       });
     } else {
@@ -411,13 +454,17 @@ function renderPresetBar() {
   if (!sel || !inp) return;
 
   const active = app.state.activePreset ?? 0;
-  sel.innerHTML = '';
-  app.presets.forEach((p, idx) => {
-    const num = `P${String(idx + 1).padStart(2, '0')}`;
-    const mark = p.valid && idx === active ? '★ ' : '';
-    const text = p.valid ? `${mark}${num} ${p.name}` : `${num} (EMPTY)`;
-    sel.add(new Option(text, String(idx)));
-  });
+  const sig = `${active}|` + app.presets.map((p) => `${p.valid ? 1 : 0}:${p.name}`).join(',');
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = '';
+    app.presets.forEach((p, idx) => {
+      const num = `P${String(idx + 1).padStart(2, '0')}`;
+      const mark = p.valid && idx === active ? '★ ' : '';
+      const text = p.valid ? `${mark}${num} ${p.name}` : `${num} (EMPTY)`;
+      sel.add(new Option(text, String(idx)));
+    });
+  }
   app.selectedPreset = clamp(app.selectedPreset ?? 0, 0, 15);
   sel.value = String(app.selectedPreset);
 
@@ -470,7 +517,7 @@ function renderToneTab() {
     });
     CH_KNOB_SPECS.forEach((sp) => {
       const inp = $(`ch${ch}_${sp.key}`);
-      if (inp) {
+      if (inp && !activeDrags.has(inp)) {
         inp.value = cp[sp.key];
         $(`val_ch${ch}_${sp.key}`).textContent = sp.fmt(cp[sp.key]);
       }
@@ -483,7 +530,7 @@ function renderEqTab() {
   EQ_FIELDS.forEach((f, idx) => {
     const v = app.state.eq[idx];
     const inp = $(`eqf_${idx}`);
-    if (!inp) return;
+    if (!inp || activeDrags.has(inp)) return;
     if (f.log) {
       inp.value = Math.round(1000 * (Math.log(Math.max(f.min, v) / f.min) / Math.log(f.max / f.min)));
       $(`val_eqf_${idx}`).textContent = `${v} Hz`;
@@ -646,7 +693,7 @@ function renderGlobalTab() {
   const g = app.state.global;
   ['volume', 'inputGain', 'usbVolume', 'btVolume', 'midiChannel', 'blockFrames'].forEach((k) => {
     const el = $(`g_${k}`);
-    if (el) el.value = String(g[k]);
+    if (el && !activeDrags.has(el)) el.value = String(g[k]);
   });
   $('vg_volume').textContent = `${g.volume}%`;
   $('vg_inputGain').textContent = `${g.inputGain > 0 ? '+' : ''}${g.inputGain} dB`;
@@ -655,6 +702,7 @@ function renderGlobalTab() {
   $('g_bypass').checked = !!g.bypass;
   $('g_loopback').checked = !!g.loopback;
   $('g_btEnable').checked = !!g.btEnable;
+  if ($('g_midiThru')) $('g_midiThru').checked = !!app.state.midiThru;
 
   $('geqEnableChk').checked = !!app.state.globalEq.enabled;
   app.state.globalEq.bands.forEach((v, i) => {

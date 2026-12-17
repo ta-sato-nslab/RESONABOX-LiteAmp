@@ -111,6 +111,7 @@ export const DICT = {
     'global.persist': '実機へ保存 (Persist)',
     'global.btEnable': 'Bluetooth 有効',
     'global.midiChannel': '受信 MIDI チャンネル',
+    'global.midiThru': 'MIDI Thru (USB ⇄ BLE ⇄ UART)',
     'global.omni': 'OMNI (全チャンネル)',
     'global.blockFrames': 'レイテンシ (Block Frames)',
 
@@ -248,6 +249,7 @@ export const DICT = {
     'global.persist': 'Save to Box (Persist)',
     'global.btEnable': 'Bluetooth Enabled',
     'global.midiChannel': 'Receive MIDI Channel',
+    'global.midiThru': 'MIDI Thru (USB ⇄ BLE ⇄ UART)',
     'global.omni': 'OMNI (All Channels)',
     'global.blockFrames': 'Latency (Block Frames)',
 

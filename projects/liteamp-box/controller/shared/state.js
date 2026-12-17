@@ -1,6 +1,6 @@
 import {
   CC, DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES,
-  decodeLiteAmpSysEx, encodeCC, encodeDeletePreset, encodeExactParam,
+  applyIncomingStandardMidi, decodeLiteAmpSysEx, encodeCC, encodeDeletePreset, encodeExactParam,
   encodeGetPresets, encodeGetState, encodeLoadPreset, encodeSavePresetNamed,
 } from './protocol.js';
 
@@ -13,6 +13,7 @@ function makeDefaultState() {
     sharedPre: true,
     graphReady: true,
     inMenu: false,
+    midiThru: false,
     cab: 1,
     blockFrames: 64,
     inLevel: 0,
@@ -90,16 +91,23 @@ export class LiteAmpState extends EventTarget {
 
   receive(bytes) {
     const msg = decodeLiteAmpSysEx(bytes);
-    if (!msg) return;
-    if (msg.type === 'state') {
-      const prevPreset = this.state.activePreset;
-      this.state = msg;
-      if (prevPreset !== msg.activePreset) this.selectedPreset = msg.activePreset;
-      this.emitChange();
-    } else if (msg.type === 'presets') {
-      this.presets = msg.slots;
-      this.state.activePreset = msg.activePreset;
-      this.selectedPreset = msg.activePreset;
+    if (msg) {
+      if (msg.type === 'state') {
+        const prevPreset = this.state.activePreset;
+        this.state = msg;
+        if (prevPreset !== msg.activePreset) this.selectedPreset = msg.activePreset;
+        this.emitChange();
+      } else if (msg.type === 'presets') {
+        this.presets = msg.slots;
+        this.state.activePreset = msg.activePreset;
+        this.selectedPreset = msg.activePreset;
+        this.emitChange();
+      }
+      return;
+    }
+    const prevPreset = this.state.activePreset;
+    if (applyIncomingStandardMidi(this.state, bytes)) {
+      if (prevPreset !== this.state.activePreset) this.selectedPreset = this.state.activePreset;
       this.emitChange();
     }
   }
@@ -159,6 +167,13 @@ export class LiteAmpState extends EventTarget {
     this.state.muted = !!on;
     this.emitChange();
     return this.send(encodeExactParam(14, v));
+  }
+
+  setMidiThru(on) {
+    const v = on ? 1 : 0;
+    this.state.midiThru = !!on;
+    this.emitChange();
+    return this.send(encodeExactParam(36, v));
   }
 
   copyTone(srcCh) {

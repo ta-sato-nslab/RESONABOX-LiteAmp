@@ -27,9 +27,6 @@
 
 namespace {
 
-// Set to false to hide the top-right latency indicator completely.
-static constexpr bool kShowLatencyBadge = true;
-
 static const resona_platform *P = nullptr;
 static resona::Effects g_fx;
 
@@ -96,6 +93,7 @@ enum MenuRow : uint8_t {
     MENU_EQ_ENABLE,
     MENU_EQ_EDIT,
     MENU_GAIN_MATCH,
+    MENU_MIDI_THRU,
     MENU_SAVE,
     MENU_BACK,
     MENU_COUNT
@@ -180,7 +178,7 @@ struct PersistentStore {
     uint8_t cab;          // 0..3 (3 = OFF)
     uint8_t active_ch;    // 0 or 1
     uint8_t legacy_dual_mode; // Preserve the layout of earlier saved settings.
-    uint8_t reserved;
+    uint8_t midi_thru;    // 0 = OFF, 1 = ON (for non-SysEx MIDI messages)
     ConfigSettings config;
     SlotMapSettings slot_map;
 };
@@ -263,10 +261,14 @@ struct AppState {
     bool muted;
     int32_t block_frames; // 64, 128, 256
     int32_t midi_channel; // 0 = OMNI, 1..16
-    bool midi_sync_active;
-    uint32_t last_midi_port;
+    uint8_t midi_sync_ports; // bitmask of RESONA_MIDI_* subscribed via SysEx/CC102
     bool midi_state_dirty;
+    bool midi_presets_dirty;
+    bool midi_meter_dirty;
     uint32_t last_midi_push_ms;
+    uint32_t last_meter_push_ms;
+    uint32_t midi_tx_exclude_port;
+    bool switch_suppress_cc;
     ChannelSwitch channel_switch;
     uint8_t pending_ch;
     uint32_t switch_due;
@@ -438,7 +440,7 @@ static void set_defaults(PersistentStore &st)
     st.cab = 1u;                // Straight
     st.active_ch = 0u;          // Start on CH A
     st.legacy_dual_mode = 0u;
-    st.reserved = 0u;
+    st.midi_thru = 0u;
     st.slot_map = {};
     st.slot_map.magic = kSlotMapMagic;
     for (uint32_t i = 0u; i < kNumAmps; ++i) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
@@ -506,6 +508,7 @@ static void validate_store(PersistentStore &st)
     }
     if (st.cab > kCabOff) st.cab = 1u;
     st.active_ch &= 1u;
+    st.midi_thru = st.midi_thru ? 1u : 0u;
     if (st.config.magic != kConfigMagic) {
         st.config = {};
         st.config.magic = kConfigMagic;
@@ -755,6 +758,74 @@ static int push_eq_field(AppState *s, uint8_t row, int value)
     return g_fx.param(s->h_post, kPostEqFirst + row, (float)value * scale);
 }
 
+static constexpr uint32_t kMidiPortNone = 0xFFFFFFFFu;
+static constexpr uint32_t kMidiSuppressCc = 0xFFFFFFFEu;
+static constexpr uint32_t kMidiPorts[3] = {RESONA_MIDI_USB, RESONA_MIDI_BLE, RESONA_MIDI_UART};
+
+struct ScopedMidiExclude {
+    AppState *s;
+    uint32_t prev;
+    ScopedMidiExclude(AppState *st, uint32_t ex) : s(st), prev(st->midi_tx_exclude_port) {
+        st->midi_tx_exclude_port = ex;
+    }
+    ~ScopedMidiExclude() { s->midi_tx_exclude_port = prev; }
+};
+
+static uint8_t midi_tx_channel(const AppState *s)
+{
+    return (s->midi_channel >= 1 && s->midi_channel <= 16) ? (uint8_t)(s->midi_channel - 1) : 0u;
+}
+
+static void send_midi_cc(AppState *s, uint8_t cc, uint8_t val, uint32_t exclude_port = kMidiPortNone)
+{
+    if (!P || !P->midi_send) return;
+    const uint32_t ex = (exclude_port != kMidiPortNone) ? exclude_port : s->midi_tx_exclude_port;
+    if (ex == kMidiSuppressCc) return;
+    const uint8_t msg[3] = {
+        (uint8_t)(0xB0u | midi_tx_channel(s)),
+        (uint8_t)(cc & 0x7Fu),
+        (uint8_t)(val & 0x7Fu),
+    };
+    for (uint32_t p : kMidiPorts) {
+        if (p != ex) P->midi_send(p, msg, 3u);
+    }
+}
+
+static uint8_t encode_ch_param_cc(const ChannelParams &cp, uint8_t sub_idx)
+{
+    switch (sub_idx) {
+    case 0u: return cp.amp < kNumAmps ? cp.amp : 5u;
+    case 1u: return (uint8_t)clampi(((int)cp.gate_tenths * 127 + 400) / 800, 0, 127);
+    case 2u:
+        if (cp.input_tenths == 0) return 85u;
+        return (uint8_t)clampi((((int)cp.input_tenths + 240) * 127 + 180) / 360, 0, 127);
+    case 3u:
+        if (cp.out_permille == 800u) return 102u;
+        return (uint8_t)clampi(((int)cp.out_permille * 127 + 500) / 1000, 0, 127);
+    case 4u:
+        if (cp.color_pct == 0) return 64u;
+        return (uint8_t)clampi((((int)cp.color_pct + 100) * 127 + 100) / 200, 0, 127);
+    case 5u: return (uint8_t)clampi(((int)cp.delay_pct * 127 + 50) / 100, 0, 127);
+    default: return 0u;
+    }
+}
+
+static uint8_t encode_eq_field_cc(uint8_t field, int value)
+{
+    if (field >= kEqFieldCount) return 0u;
+    const EqField &spec = kEqFields[field];
+    if (spec.unit == EqField::Hz) {
+        const float ratio = resona_log2f((float)clampi(value, spec.min, spec.max) / (float)spec.min) /
+                            resona_log2f((float)spec.max / (float)spec.min);
+        return (uint8_t)clampi((int)(ratio * 127.0f + 0.5f), 0, 127);
+    }
+    if (spec.unit == EqField::Db) {
+        if (value == 0) return 64u;
+        return (uint8_t)clampi(((value + 24) * 127 + 24) / 48, 0, 127);
+    }
+    return (uint8_t)clampi(((value - 3) * 127 + 38) / 77, 0, 127);
+}
+
 static void mark_dirty(AppState *s)
 {
     s->dirty = true;
@@ -820,7 +891,8 @@ static void send_state_sysex(AppState *s, uint32_t port)
         | (s->store.config.eq_enabled ? 0x08u : 0u)
         | (s->shared_pre ? 0x10u : 0u)
         | (s->graph_ready ? 0x20u : 0u)
-        | (s->in_menu ? 0x40u : 0u));
+        | (s->in_menu ? 0x40u : 0u)
+        | (s->store.midi_thru ? 0x80u : 0u));
     raw[2] = s->store.cab;
     raw[3] = encode_bf_idx(s->block_frames);
     raw[4] = s->in_level;
@@ -889,8 +961,6 @@ static void send_state_sysex(AppState *s, uint32_t port)
     const size_t packed = pack7_encode(raw, sizeof(raw), &msg[5]);
     msg[5u + packed] = 0xF7u;
     P->midi_send(port, msg, (uint32_t)(6u + packed));
-    s->midi_state_dirty = false;
-    s->last_midi_push_ms = s->now_ms;
 }
 
 static void send_preset_list_sysex(AppState *s, uint32_t port)
@@ -927,6 +997,7 @@ static void toggle_eq(AppState *s)
     const bool enable = !s->store.config.eq_enabled;
     if (s->config_post && g_fx.param(s->h_post, kPostEqEnable, enable ? 1.0f : 0.0f) == RESONA_OK) {
         s->store.config.eq_enabled = enable;
+        send_midi_cc(s, 50u, enable ? 127u : 0u);
         mark_dirty(s);
     }
 }
@@ -966,7 +1037,7 @@ static void init_flat_cab(resona_effect_handle h)
 static resona_effect_handle create_pre_pack()
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.2.0");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "1.2.1");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.pre");
@@ -985,7 +1056,7 @@ static resona_effect_handle create_pre_pack()
 static resona_effect_handle create_post_pack(bool *out_config_post)
 {
     g_fx.clear_error();
-    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.2.0");
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "1.2.1");
     if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
         g_fx.clear_error();
         h = g_fx.pack("org.nslab.liteamp-box.fx.post");
@@ -1329,6 +1400,11 @@ static void finish_channel_switch(AppState *s)
         }
         update_physical_led(s);
         trigger_channel_banner(s);
+        if (s->store.active_ch != previous) {
+            if (!s->switch_suppress_cc) send_midi_cc(s, 10u, s->store.active_ch ? 127u : 0u);
+            mark_dirty(s);
+        }
+        s->switch_suppress_cc = false;
         s->dirty = true;
     }
 }
@@ -1339,6 +1415,7 @@ static void switch_channel(AppState *s, uint8_t next_ch)
     if (s->channel_switch == ChannelSwitch::FadeOut) {
         if (next_ch != s->store.active_ch) return;
         s->channel_switch = ChannelSwitch::Idle;
+        s->switch_suppress_cc = false;
         push_pre_active(s, 0u);
         push_pre_active(s, 1u);
         return;
@@ -1352,6 +1429,8 @@ static void switch_channel(AppState *s, uint8_t next_ch)
         push_post_channel_params(s);
         update_physical_led(s);
         trigger_channel_banner(s);
+        send_midi_cc(s, 10u, next_ch ? 127u : 0u);
+        mark_dirty(s);
         return;
     }
 
@@ -1374,6 +1453,8 @@ static void switch_channel(AppState *s, uint8_t next_ch)
             schedule_channel_switch(s);
             update_physical_led(s);
             trigger_channel_banner(s);
+            send_midi_cc(s, 10u, next_ch ? 127u : 0u);
+            mark_dirty(s);
             return;
         }
     }
@@ -1381,10 +1462,13 @@ static void switch_channel(AppState *s, uint8_t next_ch)
     if (s->store.active_ch == next_ch) {
         update_physical_led(s);
         trigger_channel_banner(s);
+        send_midi_cc(s, 10u, next_ch ? 127u : 0u);
+        mark_dirty(s);
         return;
     }
     if (resident_target || s->loaded_amp != s->store.ch[next_ch].amp || (s->h_fader[0] && s->h_fader[1])) {
         s->pending_ch = next_ch;
+        s->switch_suppress_cc = (s->midi_tx_exclude_port == kMidiSuppressCc);
         s->channel_switch = ChannelSwitch::FadeOut;
         push_pre_active(s, 0u);
         push_pre_active(s, 1u);
@@ -1405,6 +1489,8 @@ static void switch_channel(AppState *s, uint8_t next_ch)
     push_post_params(s);
     update_physical_led(s);
     trigger_channel_banner(s);
+    send_midi_cc(s, 10u, next_ch ? 127u : 0u);
+    mark_dirty(s);
 }
 
 static void toggle_mute(AppState *s)
@@ -1419,7 +1505,8 @@ static void toggle_mute(AppState *s)
     push_post_mute(s);
     update_physical_led(s);
     set_toast(s, s->muted ? "MUTED" : "LIVE", 900u);
-    s->dirty = true;
+    send_midi_cc(s, 12u, s->muted ? 127u : 0u);
+    mark_dirty(s);
 }
 
 static bool set_config_audio(AppState *s, bool in_menu, bool bypass)
@@ -1438,7 +1525,8 @@ static bool set_config_audio(AppState *s, bool in_menu, bool bypass)
         return false;
     }
     if (!in_menu) push_post_mute(s);
-    s->dirty = true;
+    if (old_mode != bypass) send_midi_cc(s, 13u, bypass ? 127u : 0u);
+    mark_dirty(s);
     return true;
 }
 
@@ -1463,7 +1551,9 @@ static bool load_preset(AppState *s, uint8_t idx)
     update_physical_led(s);
     save_store(s);
     save_preset_bank(s);
+    send_midi_cc(s, 17u, idx);
     mark_dirty(s);
+    s->midi_presets_dirty = true;
     return true;
 }
 
@@ -1485,7 +1575,9 @@ static void save_preset(AppState *s, uint8_t idx, const char *name, size_t name_
     s->preset_cursor = idx;
     save_store(s);
     save_preset_bank(s);
+    send_midi_cc(s, 18u, idx);
     mark_dirty(s);
+    s->midi_presets_dirty = true;
 }
 
 static void delete_preset(AppState *s, uint8_t idx)
@@ -1496,6 +1588,7 @@ static void delete_preset(AppState *s, uint8_t idx)
     default_preset_name(tp.name, idx);
     save_preset_bank(s);
     mark_dirty(s);
+    s->midi_presets_dirty = true;
 }
 
 static bool matching(const AppState *s)
@@ -1658,6 +1751,20 @@ static void advance_match(AppState *s, uint32_t ms)
     }
 }
 
+static void emit_focus_midi_cc(AppState *s, uint8_t focus_item)
+{
+    const uint8_t act = s->store.active_ch & 1u;
+    const ChannelParams &cp = s->store.ch[act];
+    if (focus_item == FOC_CAB) {
+        send_midi_cc(s, 11u, s->store.cab);
+        return;
+    }
+    const uint8_t sub = (focus_item == FOC_AMP) ? 0u : (uint8_t)(focus_item - 1u);
+    if (sub < 6u) {
+        send_midi_cc(s, (uint8_t)((act == 0u ? 30u : 40u) + sub), encode_ch_param_cc(cp, sub));
+    }
+}
+
 static void reset_focused_control(AppState *s)
 {
     ChannelParams &cp = s->store.ch[s->store.active_ch & 1u];
@@ -1692,9 +1799,10 @@ static void reset_focused_control(AppState *s)
         push_post_params(s);
         break;
     default:
-        break;
+        return;
     }
-    s->dirty = true;
+    emit_focus_midi_cc(s, s->focus);
+    mark_dirty(s);
 }
 
 static uint8_t enc2_accel_tier(AppState *s, int delta, uint32_t now_ms, uint8_t tag)
@@ -1784,9 +1892,10 @@ static void adjust_focused_control(AppState *s, int delta, uint32_t now_ms = 0u)
         break;
     }
     default:
-        break;
+        return;
     }
-    s->dirty = true;
+    emit_focus_midi_cc(s, s->focus);
+    mark_dirty(s);
 }
 
 // ---- Drawing helpers --------------------------------------------------------
@@ -2170,6 +2279,7 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
         s->config_post ? (s->store.config.eq_enabled ? "ON" : "OFF") : "N/A",
         s->config_post ? "EDIT" : "VIEW",
         s->config_post ? "OPEN" : "N/A",
+        s->store.midi_thru ? "ON" : "OFF",
         "SAVE",
         "RETURN",
     };
@@ -2182,6 +2292,7 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
         "GLOBAL EQ",
         "EQ SETTINGS",
         "AUTO GAIN MATCH",
+        "MIDI THRU",
         "SAVE STATE",
         "CLOSE",
     };
@@ -2263,15 +2374,16 @@ static void draw_main(AppState *s)
     ui->clear(ui->ctx, rgb565(12, 15, 20));
     draw_box_frame(ui, 1, 1, 318, 170, rgb565(17, 21, 29), dim_rgb(amp_info.r, amp_info.g, amp_info.b, 35u), 1);
 
-    // 2. Left IN / Right OUT segmented meters
+    // 2. Left OUT / Right IN segmented meters (matches physical pedal jack layout)
     const bool clip_hold = (s->clip_until_ms > s->now_ms);
-    draw_text10(ui, s, 4, 11, rgb565(125, 138, 158), "IN");
-    draw_text10(ui, s, 298, 11, clip_hold ? rgb565(255, 64, 85) : rgb565(125, 138, 158), clip_hold ? "CLP" : "OUT");
-    draw_vertical_meter(ui, 5, s->in_level, false, accent, accent_dim);
-    draw_vertical_meter(ui, 307, s->out_level, clip_hold, accent, accent_dim);
+    draw_text10(ui, s, 3, 11, clip_hold ? rgb565(255, 64, 85) : rgb565(125, 138, 158), clip_hold ? "CLP" : "OUT");
+    const int32_t in_w = text10_w(s, "IN");
+    draw_text10(ui, s, 316 - in_w, 11, rgb565(125, 138, 158), "IN");
+    draw_vertical_meter(ui, 5, s->out_level, clip_hold, accent, accent_dim);
+    draw_vertical_meter(ui, 307, s->in_level, false, accent, accent_dim);
 
-    // 3. Top Header: LITEAMP wordmark + [CH A | CH B] switch pill + optional latency badge
-    draw_text13(ui, s, 20, 5, rgb565(235, 240, 248), "LITEAMP");
+    // 3. Top Header: LITEAMP wordmark + [CH A | CH B] switch pill
+    draw_text13(ui, s, 26, 5, rgb565(235, 240, 248), "LITEAMP");
 
     // 2ch pill at x=104..200
     draw_box_frame(ui, 102, 5, 102, 17, rgb565(22, 27, 37), rgb565(54, 64, 80), 1);
@@ -2283,15 +2395,6 @@ static void draw_main(AppState *s)
         ui->rect(ui->ctx, 153, 6, 50, 15, accent);
         draw_text10(ui, s, 114, 7, other_col, "CH A");
         draw_text10(ui, s, 163, 7, rgb565(12, 15, 20), "CH B");
-    }
-
-    if (kShowLatencyBadge) {
-        char lat_buf[24];
-        const int32_t approx_tenths = (s->block_frames <= 64) ? 38 : (s->block_frames <= 128 ? 65 : 118);
-        P->format(lat_buf, sizeof(lat_buf), "%df ~%d.%dms",
-                  (int)s->block_frames, (int)(approx_tenths / 10), (int)(approx_tenths % 10));
-        const int32_t lw = text10_w(s, lat_buf);
-        draw_text10(ui, s, 294 - lw, 7, rgb565(120, 132, 150), lat_buf);
     }
 
     // 4. AMP & Shared CAB selector boxes (y=26..52)
@@ -2451,7 +2554,8 @@ static void handle_eq_input(AppState *s, const resona_event &in, uint32_t now_ms
     }
     if (next != value && push_eq_field(s, field, next) == RESONA_OK) {
         value = (int16_t)next;
-        s->dirty = true;
+        send_midi_cc(s, (uint8_t)(51u + field), encode_eq_field_cc(field, next));
+        mark_dirty(s);
     }
 }
 
@@ -2552,6 +2656,8 @@ static void handle_menu_input(AppState *s, const resona_event &in, uint32_t now_
         const int32_t next_bf = (s->block_frames <= 64) ? 128 : (s->block_frames <= 128 ? 256 : 64);
         if (P->setting_set && P->setting_set(RESONA_SETTING_BLOCK_FRAMES, next_bf) == RESONA_OK) {
             s->block_frames = next_bf;
+            send_midi_cc(s, 98u, encode_bf_idx(next_bf));
+            mark_dirty(s);
         }
         break;
     }
@@ -2573,6 +2679,11 @@ static void handle_menu_input(AppState *s, const resona_event &in, uint32_t now_
             set_config_page(s, ConfigPage::Match);
         }
         break;
+    case MENU_MIDI_THRU:
+        s->store.midi_thru = s->store.midi_thru ? 0u : 1u;
+        send_midi_cc(s, 19u, s->store.midi_thru ? 127u : 0u);
+        mark_dirty(s);
+        break;
     case MENU_COPY_CH: {
         const uint8_t src = s->store.active_ch & 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];
@@ -2580,12 +2691,16 @@ static void handle_menu_input(AppState *s, const resona_event &in, uint32_t now_
         update_physical_led(s);
         close_config(s);
         set_toast(s, src == 0 ? "COPIED A -> B" : "COPIED B -> A");
+        send_midi_cc(s, 15u, src == 0u ? 0u : 127u);
+        mark_dirty(s);
         break;
     }
     case MENU_SAVE:
         save_store(s);
         close_config(s);
         set_toast(s, "SETTINGS SAVED");
+        send_midi_cc(s, 14u, 127u);
+        mark_dirty(s);
         break;
     case MENU_BACK:
         close_config(s);
@@ -2634,8 +2749,14 @@ static int init(void *state, const resona_platform *platform)
     s->muted = false;
     s->block_frames = 64;
     s->midi_channel = 0;
-    s->midi_sync_active = false;
+    s->midi_sync_ports = 0u;
     s->midi_state_dirty = false;
+    s->midi_presets_dirty = false;
+    s->midi_meter_dirty = false;
+    s->last_midi_push_ms = 0u;
+    s->last_meter_push_ms = 0u;
+    s->midi_tx_exclude_port = kMidiPortNone;
+    s->switch_suppress_cc = false;
     if (P->setting_get) {
         int32_t bf = 64;
         if (P->setting_get(RESONA_SETTING_BLOCK_FRAMES, &bf) == 0 && (bf == 64 || bf == 128 || bf == 256)) {
@@ -2679,6 +2800,7 @@ static void push_eq_value(AppState *s, uint8_t field, int value)
         if (push_eq_field(s, field, clamped) != RESONA_OK) return;
     }
     s->store.config.eq[field] = (int16_t)clamped;
+    send_midi_cc(s, (uint8_t)(51u + field), encode_eq_field_cc(field, clamped));
     mark_dirty(s);
 }
 
@@ -2719,6 +2841,7 @@ static void apply_channel_param(AppState *s, uint8_t ch, uint8_t param_idx, int 
     default:
         return;
     }
+    send_midi_cc(s, (uint8_t)((ch == 0u ? 30u : 40u) + param_idx), encode_ch_param_cc(cp, param_idx));
     mark_dirty(s);
 }
 
@@ -2811,8 +2934,8 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
     const uint8_t *pl = &data[5];
     const uint32_t plen = len - 6u;
 
-    s->midi_sync_active = true;
-    s->last_midi_port = port;
+    s->midi_sync_ports |= (uint8_t)(1u << (port & 7u));
+    ScopedMidiExclude exclude_src(s, port);
 
     switch (cmd) {
     case 0x01u:  // GET_STATE
@@ -2854,6 +2977,7 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
         } else if (id == 12u) {
             s->store.cab = (uint8_t)clampi(val, 0, (int)kCabOff);
             rebuild_audio_engine(s, false);
+            send_midi_cc(s, 11u, s->store.cab);
             mark_dirty(s);
         } else if (id == 13u) {
             if (!matching(s)) switch_channel(s, val ? 1u : 0u);
@@ -2867,6 +2991,13 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
             push_eq_value(s, (uint8_t)(id - 17u), val);
         } else if (id >= 27u && id <= 35u) {
             apply_global_setting(s, (uint32_t)(id - 27u + 1u), (int32_t)val);
+        } else if (id == 36u) {
+            const uint8_t next = val ? 1u : 0u;
+            if (s->store.midi_thru != next) {
+                s->store.midi_thru = next;
+                send_midi_cc(s, 19u, next ? 127u : 0u);
+                mark_dirty(s);
+            }
         }
         break;
     }
@@ -2946,6 +3077,14 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         handle_sysex(s, port, data, len);
         return;
     }
+
+    // MIDI Thru (非 SysEx メッセージをチャンネルフィルタ前に他ポートへ転送、送信元ポートには返さない)
+    if (s->store.midi_thru && P && P->midi_send) {
+        for (uint32_t dst : kMidiPorts) {
+            if (dst != port) P->midi_send(dst, data, len);
+        }
+    }
+
     if (len < 2u) return;
 
     // システム設定の MIDI チャンネルでフィルタ（0 = OMNI）
@@ -2953,6 +3092,9 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         const uint8_t msg_ch = (uint8_t)(data[0] & 0x0Fu);
         if (msg_ch != (uint8_t)(s->midi_channel - 1)) return;
     }
+
+    // 標準 MIDI 入力由来の変更では合成 CC 再送を抑止する（SysEx 同期と Thru に任せる）
+    ScopedMidiExclude suppress_cc(s, kMidiSuppressCc);
 
     const uint8_t status = data[0] & 0xF0u;
     const uint8_t d1 = data[1];
@@ -2981,6 +3123,13 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
     } else if (d1 == 14u && d2 >= 64u) {
         save_store(s);
         set_toast(s, "SAVED CH A + B");
+        mark_dirty(s);
+    } else if (d1 == 19u) {
+        const uint8_t next = (d2 >= 64u) ? 1u : 0u;
+        if (s->store.midi_thru != next) {
+            s->store.midi_thru = next;
+            mark_dirty(s);
+        }
     } else if (d1 == 15u) {
         const uint8_t src = (d2 < 64u) ? 0u : 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];
@@ -3029,8 +3178,7 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         }
         apply_global_setting(s, sid, sv);
     } else if (d1 == 102u) {
-        s->midi_sync_active = true;
-        s->last_midi_port = port;
+        s->midi_sync_ports |= (uint8_t)(1u << (port & 7u));
         send_state_sysex(s, port);
     }
 }
@@ -3076,6 +3224,8 @@ static void event(void *state, const resona_app_event *ev)
             } else if (in.kind == RESONA_EVENT_DOUBLE) {
                 save_store(s);
                 set_toast(s, "SAVED CH A + B");
+                send_midi_cc(s, 14u, 127u);
+                mark_dirty(s);
             }
         } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
             if (in.kind == RESONA_EVENT_TURN) {
@@ -3135,10 +3285,28 @@ static void event(void *state, const resona_app_event *ev)
                     s->clip_until_ms = s->now_ms + 1200u;
                 }
                 s->dirty = true;
+                if (s->midi_sync_ports) s->midi_meter_dirty = true;
             }
-            if (s->midi_sync_active && s->midi_state_dirty &&
-                (uint32_t)(s->now_ms - s->last_midi_push_ms) >= 100u) {
-                send_state_sysex(s, s->last_midi_port);
+            if (s->midi_sync_ports) {
+                const uint32_t elapsed_state = (uint32_t)(s->now_ms - s->last_midi_push_ms);
+                const uint32_t elapsed_meter = (uint32_t)(s->now_ms - s->last_meter_push_ms);
+                const bool send_state = (s->midi_state_dirty && elapsed_state >= 50u) ||
+                                        (s->midi_meter_dirty && elapsed_meter >= 180u);
+                if (send_state || s->midi_presets_dirty) {
+                    for (uint32_t p : kMidiPorts) {
+                        if (s->midi_sync_ports & (uint8_t)(1u << (p & 7u))) {
+                            if (send_state) send_state_sysex(s, p);
+                            if (s->midi_presets_dirty) send_preset_list_sysex(s, p);
+                        }
+                    }
+                    if (send_state) {
+                        s->midi_state_dirty = false;
+                        s->midi_meter_dirty = false;
+                        s->last_midi_push_ms = s->now_ms;
+                        s->last_meter_push_ms = s->now_ms;
+                    }
+                    s->midi_presets_dirty = false;
+                }
             }
             // Fall back to one routed Pre if the shared-NAM graph reports a fault.
             if (s->graph_ready && !s->shared_pre && !s->fallback_triggered && !s->h_fader[0] &&
@@ -3184,7 +3352,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "1.2.0",
+    "org.nslab.liteamp-box", "LiteAmp", "1.2.1",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

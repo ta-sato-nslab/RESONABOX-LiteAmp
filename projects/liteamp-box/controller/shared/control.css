@@ -159,6 +159,22 @@ button, input, select { font: inherit; color: inherit; }
   gap: 10px;
   padding: 5px 0;
 }
+.knob-row.has-step {
+  grid-template-columns: 62px 26px 1fr 26px 62px;
+  gap: 5px;
+}
+.knob-step {
+  min-height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  color: var(--ink);
+  font: 700 14px/1 var(--mono);
+  cursor: pointer;
+}
+.knob-step:hover:not(:disabled) { border-color: #4a5768; background: #262f3a; }
+.knob-step:disabled { opacity: 0.45; cursor: default; }
 .knob-label {
   font: 600 11px/1.2 var(--mono);
   color: var(--muted);

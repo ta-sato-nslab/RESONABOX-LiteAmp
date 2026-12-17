@@ -16,6 +16,7 @@ function createDemoSimulator(onMessage) {
     muted: false,
     configBypass: false,
     eqEnabled: false,
+    midiThru: false,
     cab: 1,
     inLevel: 3,
     outLevel: 5,
@@ -51,7 +52,8 @@ function createDemoSimulator(onMessage) {
       (st.configBypass ? 0x04 : 0) |
       (st.eqEnabled ? 0x08 : 0) |
       0x10 |
-      0x20;
+      0x20 |
+      (st.midiThru ? 0x80 : 0);
     raw[2] = st.cab;
     raw[3] = 0;
     raw[4] = st.muted ? 0 : st.inLevel;
@@ -131,6 +133,7 @@ function createDemoSimulator(onMessage) {
           else if (id === 15) st.configBypass = !!val;
           else if (id === 16) st.eqEnabled = !!val;
           else if (id >= 17 && id < 27) st.eq[id - 17] = val;
+          else if (id === 36) st.midiThru = !!val;
           emitState();
         } else if (cmd === 0x07 && b.length >= 7) {
           const idx = b[5] & 0x0f;
@@ -166,6 +169,7 @@ function createDemoSimulator(onMessage) {
         if (cc === 10) st.activeCh = val >= 64 ? 1 : 0;
         else if (cc === 11) st.cab = clamp(val, 0, 3);
         else if (cc === 12) st.muted = val >= 64;
+        else if (cc === 19) st.midiThru = val >= 64;
         else if (cc === 15) {
           const src = val < 64 ? 0 : 1;
           st.ch[src ^ 1] = cloneCh(st.ch[src]);

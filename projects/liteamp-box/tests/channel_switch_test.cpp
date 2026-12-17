@@ -293,6 +293,24 @@ bool same_tone(const ChannelParams &a, const ChannelParams &b) {
         a.color_pct == b.color_pct && a.delay_pct == b.delay_pct;
 }
 void clear_trace() { params.clear(); commits.clear(); commit_values.clear(); destroyed.clear(); }
+void clear_midi_trace() { sent_midi.clear(); sent_midi_ports.clear(); }
+int find_sysex_reply(uint32_t port, uint8_t cmd) {
+    for (size_t i = 0; i < sent_midi.size(); ++i) {
+        if (sent_midi_ports[i] == port && sent_midi[i].size() >= 6 &&
+            sent_midi[i][0] == 0xF0 && sent_midi[i][1] == 0x7D &&
+            sent_midi[i][2] == 0x4C && sent_midi[i][3] == 0x41 && sent_midi[i][4] == cmd) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+bool saw_sent_midi(uint32_t port, std::initializer_list<uint8_t> bytes) {
+    std::vector<uint8_t> want(bytes);
+    for (size_t i = 0; i < sent_midi.size(); ++i) {
+        if (sent_midi_ports[i] == port && sent_midi[i] == want) return true;
+    }
+    return false;
+}
 void setup(AppState &s, resona_platform &p, bool same, bool two_nams = false, uint32_t ticks = 400) {
     live_nams.clear();
     running.clear();
@@ -754,7 +772,7 @@ int main() {
         assert(s.midi_channel == 0);
 
         // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証 (protocol v2: 76 B)
-        sent_midi.clear();
+        clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_BLE);
         assert(sent_midi.size() == 1 && sent_midi_ports[0] == RESONA_MIDI_BLE);
         const auto &rsp = sent_midi[0];
@@ -805,7 +823,7 @@ int main() {
         s.in_level = 5;
         send_midi_ev(s, {0xB0, 16, 127});  // MATCH A TO B (target=0)
         assert(s.match_phase == MatchPhase::WaitA && s.match_target_ch == 0u);
-        sent_midi.clear();
+        clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
         uint8_t dec2[80]{};
         unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, dec2, sizeof(dec2));
@@ -892,15 +910,18 @@ int main() {
         assert(s.presets.active_preset == 1u && s.store.ch[0].input_tenths == -6 && s.store.cab == 2u);
 
         // SysEx 0x07 SAVE_PRESET_NAMED ("LEAD DRIVE" -> slot 3) -> replies 0x11 state & 0x12 preset list
-        sent_midi.clear();
+        clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x07, 3, 'L','E','A','D',' ','D','R','I','V','E', 0xF7});
         assert(s.presets.slots[3].valid == 1u && s.presets.active_preset == 3u);
-        assert(sent_midi.size() == 2 && sent_midi[0][4] == 0x11 && sent_midi[1][4] == 0x12);
+        assert(saw_sent_midi(RESONA_MIDI_USB, {0xB0, 18, 3}) && saw_sent_midi(RESONA_MIDI_UART, {0xB0, 18, 3}));
+        const int idx_st = find_sysex_reply(RESONA_MIDI_BLE, 0x11);
+        const int idx_pl = find_sysex_reply(RESONA_MIDI_BLE, 0x12);
+        assert(idx_st >= 0 && idx_pl >= 0);
         uint8_t st_dec[96]{};
-        unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, st_dec, sizeof(st_dec));
+        unpack7_decode(&sent_midi[idx_st][5], sent_midi[idx_st].size() - 6, st_dec, sizeof(st_dec));
         assert(st_dec[17] == 3u);
         uint8_t pl_dec[270]{};
-        const size_t pl_len = unpack7_decode(&sent_midi[1][5], sent_midi[1].size() - 6, pl_dec, sizeof(pl_dec));
+        const size_t pl_len = unpack7_decode(&sent_midi[idx_pl][5], sent_midi[idx_pl].size() - 6, pl_dec, sizeof(pl_dec));
         assert(pl_len == 257u && pl_dec[0] == 3u);
         const uint8_t *slot3 = &pl_dec[1u + 3u * 16u];
         assert(slot3[0] == 1u && std::memcmp(&slot3[4], "LEAD DRIVE", 10) == 0);
@@ -969,7 +990,7 @@ int main() {
         assert(route_exists(routes, RESONA_EFFECT_GUITAR, RESONA_EFFECT_OUTPUT));
 
         // SysEx STATE_SNAPSHOT v2 reflects trim_active (0x20), rec_valid (0x40), and raw[28..29] = rec_permille
-        sent_midi.clear();
+        clear_midi_trace();
         send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
         assert(sent_midi.size() == 1 && sent_midi[0][4] == 0x11);
         uint8_t dec[96]{};
@@ -1076,6 +1097,107 @@ int main() {
         customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // Normal: +2 -> 3
         customize(s, RESONA_EVENT_TURN, 1, t += 25u);   // Fast: +4 -> 7
         assert(s.store.config.eq[1] == 7);
+    }
+    {
+        // MIDI 出力 (CC送信)・MIDI Thru (ON/OFF 設定・非ループバック)・複数ポート同時同期検証
+        std::memset(storage, 0, sizeof(storage));
+        stored_bytes = 0u;
+        AppState s{};
+        setup(s, p, true);  // CH A & CH B same amp (BuzzHigain)
+        s.config_post = true;
+        s.midi_channel = 0;
+
+        // 1. 本体ノブ調整・CH切替・CAB・MUTE・EQで USB/BLE/UART 全ポートに CC 出力される
+        clear_midi_trace();
+        s.focus = FOC_INPUT;
+        s.store.ch[0].input_tenths = 0;
+        customize(s, RESONA_EVENT_TURN, 1, 1000u);  // -> +1 tenth-dB -> CC 32 val=85
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB0, 32, 85}));
+
+        clear_midi_trace();
+        customize(s, RESONA_EVENT_CLICK);  // Same-amp CH A -> CH B -> CC 10 val=127
+        assert(s.store.active_ch == 1u);
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB0, 10, 127}));
+
+        clear_midi_trace();
+        s.focus = FOC_CAB;
+        reset_focused_control(&s);  // CAB 1 -> 2 -> CC 11 val=2
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB0, 11, 2}));
+
+        clear_midi_trace();
+        toggle_mute(&s);  // CC 12 val=127
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB0, 12, 127}));
+        toggle_mute(&s);
+
+        clear_midi_trace();
+        s.midi_channel = 4;  // CH 4 -> status 0xB3
+        push_eq_value(&s, 1u, 12);  // LOW dB +6.0dB -> CC 52 val=95
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB3, 52, 95}));
+
+        // 2. MIDI Thru: 初期状態は OFF -> 他ポートへ転送されない
+        assert(s.store.midi_thru == 0u);
+        clear_midi_trace();
+        send_midi_ev(s, {0x95, 60, 100}, RESONA_MIDI_USB);  // ch 6 NoteOn
+        assert(sent_midi.empty());
+
+        // SETTINGS メニューの MENU_MIDI_THRU で ON にすると CC 19 (127) を送信する
+        clear_midi_trace();
+        customize(s, RESONA_EVENT_LONG);
+        selector(s, RESONA_EVENT_TURN, MENU_MIDI_THRU - s.menu_row);
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.store.midi_thru == 1u);
+        for (uint32_t port : kMidiPorts) assert(saw_sent_midi(port, {0xB3, 19, 127}));
+        customize(s, RESONA_EVENT_LONG);  // Close SETTINGS
+
+        // MIDI Thru ON: USB で受けたメッセージは別チャンネルでも BLE & UART のみへ転送、USB には返らない
+        clear_midi_trace();
+        send_midi_ev(s, {0x95, 64, 110}, RESONA_MIDI_USB);
+        assert(saw_sent_midi(RESONA_MIDI_BLE, {0x95, 64, 110}));
+        assert(saw_sent_midi(RESONA_MIDI_UART, {0x95, 64, 110}));
+        assert(!saw_sent_midi(RESONA_MIDI_USB, {0x95, 64, 110}));
+
+        // 標準 MIDI CC 受信時、他ポートには生 CC のみ Thru 転送され、合成 CC の二重送信はない
+        clear_midi_trace();
+        send_midi_ev(s, {0xB3, 42, 85}, RESONA_MIDI_USB);  // CH B INPUT=0.0dB
+        assert(sent_midi.size() == 2u);
+        assert(saw_sent_midi(RESONA_MIDI_BLE, {0xB3, 42, 85}));
+        assert(saw_sent_midi(RESONA_MIDI_UART, {0xB3, 42, 85}));
+        assert(s.store.ch[1].input_tenths == 0);
+
+        // MIDI Thru ON でも SysEx (GET_STATE) は送信元ポートへの返信のみで他ポートへは流れない
+        clear_midi_trace();
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_USB);
+        assert(sent_midi.size() == 1u && sent_midi_ports[0] == RESONA_MIDI_USB);
+
+        // 3. 複数ポート同時同期 (USB + BLE) & raw[1] & 0x80 (midi_thru) & 永続保存確認
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_BLE);
+        clear_midi_trace();
+        s.focus = FOC_COLOR;
+        customize(s, RESONA_EVENT_TURN, 1, 2000u);  // CC 44 出力 + midi_state_dirty
+        s.now_ms += 60u;
+        resona_app_event poll_ev{};
+        poll_ev.kind = RESONA_APP_EV_TIMER;
+        poll_ev.u.timer.id = kTimerPoll;
+        clear_midi_trace();
+        event(&s, &poll_ev);  // 50ms 経過 -> USB と BLE の両方へ STATE_SNAPSHOT を配信
+        const int u_st = find_sysex_reply(RESONA_MIDI_USB, 0x11);
+        const int b_st = find_sysex_reply(RESONA_MIDI_BLE, 0x11);
+        const int r_st = find_sysex_reply(RESONA_MIDI_UART, 0x11);
+        assert(u_st >= 0 && b_st >= 0 && r_st < 0);
+        uint8_t dec_u[96]{};
+        unpack7_decode(&sent_midi[u_st][5], sent_midi[u_st].size() - 6, dec_u, sizeof(dec_u));
+        assert((dec_u[1] & 0x80u) != 0u);  // midi_thru = ON
+
+        // CC 19 (0) -> OFF, SysEx id=36 val=1 -> ON, ダブルクリック保存後に再起動復元確認
+        send_midi_ev(s, {0xB3, 19, 0}, RESONA_MIDI_USB);
+        assert(s.store.midi_thru == 0u);
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x03, 36, 1, 0, 0xF7}, RESONA_MIDI_USB);
+        assert(s.store.midi_thru == 1u);
+        selector(s, RESONA_EVENT_DOUBLE);  // SAVE CH A + B
+        AppState s_thru_reboot{};
+        setup(s_thru_reboot, p, false);
+        assert(s_thru_reboot.store.midi_thru == 1u);
+        s.midi_channel = 0;
     }
     assert(reboots == 0);
 }

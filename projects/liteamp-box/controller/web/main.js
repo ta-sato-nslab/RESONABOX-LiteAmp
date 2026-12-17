@@ -1,7 +1,8 @@
 import { CH_KNOB_SPECS, DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES } from '../shared/protocol.js';
 import { LiteAmpState } from '../shared/state.js';
 import {
-  bindConnection, buildEqBandControls, matchStatusText, paintRange, syncEqInputs,
+  bindConnection, buildEqBandControls, createChannelKnobRow, matchStatusText,
+  syncChannelKnobRow, syncEqInputs, syncPresetSelect,
 } from '../shared/ui-helpers.js';
 
 const $ = (id) => document.getElementById(id);
@@ -28,26 +29,9 @@ function initStatic() {
 
     const wrap = $(`knobs${cv.ch}`);
     CH_KNOB_SPECS.forEach((sp) => {
-      const row = document.createElement('div');
-      row.className = 'knob-row';
-      row.innerHTML =
-        `<span class="knob-label">${sp.label}</span>` +
-        `<input type="range" min="${sp.min}" max="${sp.max}" step="${sp.step}">` +
-        `<span class="knob-val"></span>`;
-      const inp = row.querySelector('input');
-      const valEl = row.querySelector('.knob-val');
-      inp.addEventListener('input', () => {
-        const v = Number(inp.value);
-        paintRange(inp);
-        valEl.textContent = sp.fmt(v);
-        state.setChannelParam(cv.ch, sp.idx, sp.key, v);
-      });
-      inp.addEventListener('dblclick', () => {
-        if (!state.connected) return;
-        state.setChannelParam(cv.ch, sp.idx, sp.key, sp.def, true);
-      });
-      wrap.appendChild(row);
-      cv.knobs.push({ spec: sp, inp, valEl });
+      const item = createChannelKnobRow(sp, () => cv.ch, state);
+      wrap.appendChild(item.row);
+      cv.knobs.push(item);
     });
   });
 
@@ -73,6 +57,7 @@ function initStatic() {
   $('btnMatchB').addEventListener('click', () => state.startGainMatch(1));
   $('btnMatchA').addEventListener('click', () => state.startGainMatch(0));
   $('btnMatchClear').addEventListener('click', () => state.clearGainMatch());
+  $('btnMidiThru').addEventListener('click', () => state.setMidiThru(!state.state.midiThru));
   $('btnEqToggle').addEventListener('click', () => state.setEqEnabled(!state.state.eqEnabled));
   $('btnEqRefresh').addEventListener('click', () => state.refresh());
 
@@ -110,11 +95,14 @@ function render() {
   $('btnChA').disabled = !on;
   $('btnChB').disabled = !on;
   $('btnMute').disabled = !on;
+  $('btnMidiThru').disabled = !on;
   $('btnSaveBox').disabled = !on;
   $('btnChA').classList.toggle('active', st.activeCh === 0);
   $('btnChB').classList.toggle('active', st.activeCh === 1);
   $('btnMute').classList.toggle('active', st.muted);
   $('btnMute').textContent = st.muted ? 'MUTED' : 'MUTE';
+  $('btnMidiThru').classList.toggle('active', !!st.midiThru);
+  $('btnMidiThru').textContent = st.midiThru ? 'MIDI THRU: ON' : 'MIDI THRU: OFF';
 
   chViews.forEach((cv) => {
     const cp = st.ch[cv.ch];
@@ -134,12 +122,8 @@ function render() {
         cv.ch === 1 && st.ch[0]?.amp === st.ch[1]?.amp && cp.amp === i ? '#ffffff' : DEFAULT_AMP_PALETTE[i].color,
       );
     });
-    cv.knobs.forEach(({ spec, inp, valEl }) => {
-      const v = cp[spec.key];
-      inp.disabled = !on;
-      inp.value = String(v);
-      paintRange(inp);
-      valEl.textContent = spec.fmt(v);
+    cv.knobs.forEach((item) => {
+      syncChannelKnobRow(item, cp[item.spec.key], on);
     });
   });
 
@@ -149,15 +133,8 @@ function render() {
   });
 
   const sel = $('presetSelect');
-  sel.disabled = !on;
+  syncPresetSelect(sel, state);
   const curIdx = state.selectedPreset & 0x0f;
-  sel.innerHTML = '';
-  state.presets.forEach((p, i) => {
-    const tag = p.valid ? p.name : '(Empty)';
-    const mark = i === st.activePreset ? '* ' : '';
-    sel.add(new Option(`${mark}P${String(i + 1).padStart(2, '0')} · ${tag}`, String(i)));
-  });
-  sel.value = String(curIdx);
   $('activePresetBadge').textContent = `P${String(st.activePreset + 1).padStart(2, '0')}`;
   if (document.activeElement !== $('presetName')) {
     const curPreset = state.presets[curIdx];

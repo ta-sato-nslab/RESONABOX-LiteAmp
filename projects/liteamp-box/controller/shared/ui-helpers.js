@@ -1,6 +1,88 @@
 import { openDevice } from './device.js';
-import { EQ_FIELDS, MATCH_PHASES, formatEqValue, outputPermilleToDb } from './protocol.js';
+import { EQ_FIELDS, MATCH_PHASES, formatEqValue, outputPermilleToDb, stepChannelParam } from './protocol.js';
 import { target } from './target.js';
+
+const activeDrags = new WeakSet();
+
+export function trackRangeDrag(inp) {
+  inp.addEventListener('pointerdown', () => activeDrags.add(inp));
+  const end = () => activeDrags.delete(inp);
+  inp.addEventListener('pointerup', end);
+  inp.addEventListener('pointercancel', end);
+  inp.addEventListener('blur', end);
+}
+
+export function isRangeDragging(inp) {
+  return activeDrags.has(inp);
+}
+
+export function createChannelKnobRow(sp, getCh, state) {
+  const row = document.createElement('div');
+  row.className = 'knob-row has-step';
+  row.innerHTML =
+    `<span class="knob-label">${sp.label}</span>` +
+    `<button type="button" class="knob-step" data-dir="-1" aria-label="${sp.label} down">-</button>` +
+    `<input type="range" min="${sp.min}" max="${sp.max}" step="${sp.step}">` +
+    `<button type="button" class="knob-step" data-dir="1" aria-label="${sp.label} up">+</button>` +
+    `<span class="knob-val"></span>`;
+  const inp = row.querySelector('input');
+  const valEl = row.querySelector('.knob-val');
+  const [btnDec, btnInc] = row.querySelectorAll('.knob-step');
+  trackRangeDrag(inp);
+
+  const nudge = (dir) => {
+    if (!state.connected) return;
+    const ch = getCh();
+    const cur = state.state.ch[ch]?.[sp.key] ?? sp.def;
+    const next = stepChannelParam(sp, cur, dir);
+    inp.value = String(next);
+    paintRange(inp);
+    valEl.textContent = sp.fmt(next);
+    state.setChannelParam(ch, sp.idx, sp.key, next, true);
+  };
+  btnDec.addEventListener('click', () => nudge(-1));
+  btnInc.addEventListener('click', () => nudge(1));
+
+  inp.addEventListener('input', () => {
+    const v = Number(inp.value);
+    paintRange(inp);
+    valEl.textContent = sp.fmt(v);
+    state.setChannelParam(getCh(), sp.idx, sp.key, v);
+  });
+  inp.addEventListener('dblclick', () => {
+    if (!state.connected) return;
+    state.setChannelParam(getCh(), sp.idx, sp.key, sp.def, true);
+  });
+  return { row, spec: sp, inp, btnDec, btnInc, valEl };
+}
+
+export function syncChannelKnobRow(item, val, connected) {
+  item.btnDec.disabled = !connected;
+  item.btnInc.disabled = !connected;
+  item.inp.disabled = !connected;
+  if (!isRangeDragging(item.inp)) {
+    item.inp.value = String(val);
+    paintRange(item.inp);
+    item.valEl.textContent = item.spec.fmt(val);
+  }
+}
+
+export function syncPresetSelect(sel, state) {
+  const curIdx = state.selectedPreset & 0x0f;
+  const active = state.state.activePreset ?? 0;
+  const sig = `${active}|` + state.presets.map((p) => `${p.valid ? 1 : 0}:${p.name}`).join(',');
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = '';
+    state.presets.forEach((p, i) => {
+      const tag = p.valid ? p.name : '(Empty)';
+      const mark = i === active ? '* ' : '';
+      sel.add(new Option(`${mark}P${String(i + 1).padStart(2, '0')} · ${tag}`, String(i)));
+    });
+  }
+  sel.disabled = !state.connected;
+  sel.value = String(curIdx);
+}
 
 export function paintRange(el) {
   const min = Number(el.min || 0);
@@ -45,6 +127,7 @@ export function buildEqBandControls(container, state) {
         `<span class="knob-val"></span>`;
       const inp = row.querySelector('input');
       const valEl = row.querySelector('.knob-val');
+      trackRangeDrag(inp);
       inp.addEventListener('input', () => {
         const nextVal = sliderToEq(f, inp.value);
         paintRange(inp);
@@ -67,9 +150,11 @@ export function syncEqInputs(inputs, state) {
   for (const item of inputs) {
     const v = state.state.eq[item.idx] ?? item.field.def;
     item.inp.disabled = !state.connected;
-    item.inp.value = String(eqToSlider(item.field, v));
-    paintRange(item.inp);
-    item.valEl.textContent = formatEqValue(item.field, v);
+    if (!isRangeDragging(item.inp)) {
+      item.inp.value = String(eqToSlider(item.field, v));
+      paintRange(item.inp);
+      item.valEl.textContent = formatEqValue(item.field, v);
+    }
   }
 }
 
