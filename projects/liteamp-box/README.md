@@ -8,59 +8,80 @@
   Comments like this one are not shown on the page.
 -->
 
-RESONA BOX 向けの 2 チャンネル NAM アンプシミュレーター Box App です。**LiteAmp Pre**（`0.9.0`）と **LiteAmp Post**（`0.9.2`）を同梱し、2 つのチャンネルをフットスイッチ感覚で切り替えながら直感的に音作りができます。Creator Lab モバイル／Web コントローラおよび外部 MIDI 連携にも対応しています。
+**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`0.9.0`) and **LiteAmp Post** (`0.9.2`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller** as well as full external MIDI support.
 
-![LiteAmp メイン画面](images/main.png)
+![LiteAmp Main Screen](images/main.png)
 
-## 注意事項（導入前のお願い）
+## Important Notice (Before Installing)
 
-- **本体の NAM / IR スロットは必ず事前にバックアップしてください**:
-  LiteAmp は専用ストレージではなく、**RESONA BOX 本体の NAM スロット（既定: 24〜30）および Cab IR スロット（既定: 28〜30）** を参照・共有して動作します。LiteAmp 用に好みの NAM モデルや Cab IR を入れ替えて使用すると **本体の NAM / IR スロットが上書き** されるため、導入やモデル入れ替えの前に **Resona Lab 等で本体のモデルおよびプリセット一式を事前にバックアップしておくこと** を強く推奨します。
-- 同梱のサウンドモジュール（**LiteAmp Pre 0.9.0** / **LiteAmp Post 0.9.2**）は Resona Lab からインストールする際にアプリと一緒に自動で導入されます。
+- **Please back up your RESONA BOX NAM / IR slots before loading custom models**:
+  LiteAmp does not use isolated model storage; it directly references shared **NAM slots (default: 24–30)** and **Cab IR slots (default: 28–30)** on your RESONA BOX. Loading or swapping custom NAM captures or Cab IRs for LiteAmp will **overwrite those slots on the device**, so please back up your existing models and presets in Resona Lab before installing or modifying slots.
+- **Bundled Modules & Existing Presets**:
+  **LiteAmp Pre (`0.9.0`)** and **LiteAmp Post (`0.9.2`)** are installed automatically alongside the Box App when deployed from Resona Lab, without wiping your existing factory/user presets (`1–50`).
 
-## 主な機能（Features）
+## Key Features
 
-- **独立 2 チャンネル（CH A / CH B）＋共通キャビネット IR（OFF 対応）**:
-  CH A・CH B それぞれで独立して **AMP**（7 枠）・**GATE**・**INPUT**・**OUTPUT**・**COLOR**・**DELAY** を設定でき、出力段には共通の **CAB**（3 枠＋**OFF**）を備えています。
-- **シームレスなチャンネル切替＆視覚フィードバック**:
-  - 両チャンネルで同じアンプを選ぶと、演奏中の NAM インスタンスを再読み込みせず維持するため、**ラグ少なく（ほぼ音切れなしで）チャンネルを切り替えられます**。異なるアンプを選んだ場合も待機経路の自動確保と、切替元 Delay 残響の自然な減衰に対応しています。
-  - CH A / CH B 切替時に約 1 秒間の大型チャンネルバナーを表示します。両チャンネルが同じアンプの場合は CH B 側のバナーと本体 RGB LED を **白色（`WHITE`）** で強調表示し、現在のチャンネルを一目で識別できます。
-- **2ch 専用 16 プリセット管理（`P01`〜`P16`）**:
-  CH A / CH B の音色と共通 Cab 設定を 16 スロットへ保存・呼び出し・削除できます（コントローラおよび MIDI からは 12 文字までの ASCII 名前付き保存にも対応）。
-- **LiteAmp 専用 Pre / Post DSP ステージ**:
-  - **LiteAmp Pre（`0.9.0`）**: 無増幅のギター入力でも扱いやすい 1 ノブノイズゲート、`-24.0`〜`+12.0 dB` Input Gain、ゲイン連動 Pre-NAM EQ。
-  - **LiteAmp Post（`0.9.2`）**: `COLOR` トーンシェーパー、1 ノブのアナログ風 `DELAY`、A/B 共通の 4-Band パラメトリック EQ、さらに無入力時の残留ノイズと DC オフセットを抑制する 10 Hz DC ブロッカー＋18 kHz LPF を搭載。
-- **Auto Gain Match（A 基準→B / B 基準→A）**:
-  基準にしたいチャンネルを選び、同じフレーズを弾くだけで音量を計測し、対象チャンネルの `OUTPUT` 値を自動調整します（最大 18 dB 補正、`CLEAR` で解除）。
-- **実用ユーティリティ**:
-  レイテンシ設定（`64` / `128` / `256` frames）、設定メニュー開中の音声設定（`MUTE` / `DRY BYPASS`、USB・Bluetooth 伴奏は継続再生）、チャンネル間コピー（`A → B` / `B → A`）。
-- **Creator Lab コントローラ & 外部 MIDI フル連携**:
-  内蔵の **Creator Lab モバイル（Bluetooth MIDI）／Web コントローラ** および外部 MIDI CC / SysEx により、チャンネル切替、全ノブ、AMP/CAB、16 プリセット、4-Band EQ、Auto Gain Match をリアルタイムにリモート編集できます。
+- **Independent 2-Channel Architecture (`CH A` / `CH B`) + Shared Cab IR (`OFF` Supported)**:
+  Configure **AMP** (7 models), **GATE**, **INPUT**, **OUTPUT**, **COLOR**, and **DELAY** independently per channel, feeding a shared **CAB** IR stage (3 Cab IR slots + **OFF**).
+- **Low-Lag Same-Amp Switching & Visual Feedback**:
+  - **Low-lag switching on the same amp**: When `CH A` and `CH B` use the same amp model, LiteAmp keeps the live NAM instance active without reloading, letting you switch channels with **minimal latency and virtually no audio dropout** (e.g., clean/crunch to boosted lead or volume/delay jump).
+  - **Smart standby handling across different amps**: When switching between different amp models, LiteAmp automatically utilizes an available standby path for crossfading when device CPU/RAM allows, and preserves natural Delay tail decay even if Delay is off on the destination channel.
+  - **1-Second Channel Switch Banner & White Accent**: Switching channels displays a large 1-second centered overlay banner. When both channels share the same amp model, `CH B` highlights the overlay banner and the physical RGB LED in **pure white (`WHITE`)** for instant visual confirmation.
+- **16 Dedicated 2-Channel Tone Presets (`P01`–`P16`)**:
+  Store, recall, and delete 16 LiteAmp-specific presets (`P01`–`P16`) holding both channels and shared Cab settings inside App storage (with 12-character ASCII naming via the Controller or MIDI SysEx).
+- **Custom Pre / Post DSP Stages**:
+  - **LiteAmp Pre (`0.9.0`)**: 1-knob noise gate tuned for unamplified guitar input (`OFF`, `-79` to `0 dB`), `-24.0` to `+12.0 dB` Input Gain, and gain-linked Pre-NAM EQ.
+  - **LiteAmp Post (`0.9.2`)**: **COLOR** tone shaper (`-100%` to `+100%`), 1-knob analog-voiced **DELAY** (`0`–`100%`), shared 4-Band Parametric Post EQ, plus a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF to eliminate silent/gated DC offset and ultrasonic cab self-oscillation.
+- **Auto Gain Match (`A -> B` / `B -> A`)**:
+  Choose either `CH A` as reference (`MATCH A->B`) or `CH B` as reference (`MATCH B->A`), play the same phrase on both channels, and LiteAmp automatically trims the louder target channel's `OUTPUT` up to 18 dB (`CLEAR` resets compensation).
+- **Live & Studio Utilities**:
+  Switch audio block latency (`64` / `128` / `256` frames), choose `CONFIG AUDIO` behavior while menus are open (`MUTE` or `DRY BYPASS`, while USB/Bluetooth backing audio keeps playing), and copy tones between channels (`A -> B` / `B -> A`).
+- **Built-in Creator Lab Controller & Full External MIDI Control**:
+  Use the embedded **Creator Lab Mobile (Bluetooth MIDI)** or **Web MIDI** controller—or any external MIDI foot controller—to adjust `CH A`/`CH B`, AMP/CAB, all knobs, 16 presets, 4-Band EQ, and Auto Gain Match in real time.
 
-## How to use it
+## How to Use It
 
-1. **チャンネル切り替え（CH A / CH B）**: `FSW` を短押しすると CH A / CH B を切り替えます。切替時には約 1 秒間大きなチャンネルバナーが表示され、CH A と CH B で同じアンプを選んでいる場合は CH B 側のバナーと本体 LED が白色（`WHITE`）で強調表示されます。
-2. **トーン調整**: `KNOB` を回して `AMP` / `CAB` / `GATE` / `INPUT` / `OUTPUT` / `COLOR` / `DELAY` にフォーカスし、`FSW` を回して値を調整します。同じアンプを両チャンネルで選ぶと演奏中の NAM を維持したままラグ少なくパラメータを切り替え、別のアンプを選んだ場合も待機経路と自然な Delay 残響を保持します。
-3. **16 プリセット（P01〜P16）**: `FSW` 長押しで `SETTINGS` を開き、`PRESETS` から 2ch の音色設定（AMP / CAB / 5 ノブ）を 16 スロットに保存・呼び出し・削除できます。
-4. **4-Band Post EQ / ユーティリティ**: `SETTINGS` から A/B 共通の `GLOBAL EQ`（ON/OFF・4 バンド Freq/Gain/Q 編集）、`COPY CH`（A→B / B→A）、`LATENCY`（64 / 128 / 256 frames）、`CONFIG AUDIO`（設定中の Mute / Dry Bypass）を操作できます。
-5. **Auto Gain Match**: `SETTINGS` の `AUTO GAIN MATCH` で「A 基準で B を調整（`MATCH A->B`）」または「B 基準で A を調整（`MATCH B->A`）」を選び、同じフレーズを弾くだけで対象の `OUTPUT` 値を自動補正します。`CLEAR` で解除できます。
-6. **Creator Lab Controller / MIDI**: Creator Lab モバイルアプリ（Bluetooth MIDI）および Web MIDI コントローラから全パラメータ・プリセット・4-Band EQ・Auto Gain Match をリアルタイム編集できます。
+1. **Channel Switching (`CH A` / `CH B`)**: Short-press `FSW` to toggle between `CH A` and `CH B`. A 1-second channel banner pops up on every switch; if both channels use the same amp, `CH B` lights up the banner and hardware LED in **white**.
+2. **Dialing In Your Tone**: Turn `KNOB` to focus `AMP`, `CAB`, `GATE`, `INPUT`, `OUTPUT`, `COLOR`, or `DELAY`, and turn `FSW` to adjust values. Using the same amp on both channels keeps the running NAM instance alive for **low-lag** channel switching; using different amps preserves standby routing and Delay tails where hardware headroom permits.
+3. **16 Presets (`P01`–`P16`)**: Long-press `FSW` to open `SETTINGS`, then select `PRESETS` to load, save, or delete any of the 16 2-channel tone slots.
+4. **4-Band Post EQ & Utilities**: In `SETTINGS`, toggle `GLOBAL EQ` or open `EQ SETTINGS` to edit Low / Mid 1 / Mid 2 / High bands, copy tones with `COPY CH`, switch `LATENCY`, or set `CONFIG AUDIO` (`MUTE` / `DRY BYPASS`).
+5. **Auto Gain Match**: Open `SETTINGS > AUTO GAIN MATCH`, choose `MATCH A->B` or `MATCH B->A`, and play the prompt phrases on `CH A` and `CH B`. Select `CLEAR` to remove gain offset.
+6. **Creator Lab Controller / MIDI**: Open the **Control** tab in the LIVTRA Creator Lab mobile app (Bluetooth MIDI) or connect via Web MIDI to edit presets, channels, EQ, and Auto Gain Match remotely.
 
-![CH B 切り替えバナー（同アンプ白アクセント）](images/channel-switch.png)
+![CH B Switch Banner (Same-Amp White Accent)](images/channel-switch.png)
 
-![SETTINGS メニュー](images/settings.png)
+![SETTINGS Menu](images/settings.png)
 
-![4-Band EQ 編集画面](images/eq.png)
+![4-Band EQ Editor](images/eq.png)
 
 ## Controls
 
 | Control | Main View | Settings (`SETTINGS`) | 4-Band EQ (`GLOBAL EQ`) |
 | --- | --- | --- | --- |
-| `KNOB`（上段エンコーダ） | 回転: 項目選択 / 短押し: 初期値リセット（AMP・CAB は送り）/ ダブルクリック: 本体保存 | 回転: 項目選択・ページ移動 / 短押し: 決定・実行 | 回転: パラメータ選択 / 長押し: `SETTINGS` へ戻る / ダブルクリック: 初期値リセット |
-| `FSW`（下段エンコーダ） | 回転: 値・モデル変更 / 短押し: CH A/B 切替 / 長押し: `SETTINGS` を開く | 長押し: メイン画面へ戻る | 回転: 値調整 / 短押し: EQ ON/OFF / 長押し: メイン画面へ戻る / ダブルクリック: 初期値リセット |
+| `KNOB` (Top Encoder) | Turn: Move focus / Click: Reset knob (cycle AMP/CAB) / Double-click: Save state | Turn: Navigate items & pages / Click: Select / Run action | Turn: Select band parameter / Hold: Back to `SETTINGS` / Double-click: Reset parameter |
+| `FSW` (Bottom Encoder) | Turn: Adjust value or model / Click: Switch `CH A` ↔ `CH B` / Hold: Open `SETTINGS` | Hold: Exit to Main View | Turn: Adjust value / Click: Toggle EQ ON/OFF / Hold: Exit to Main View / Double-click: Reset parameter |
+
+## External MIDI Quick Reference
+
+LiteAmp responds to standard MIDI Program Change and Control Change messages (honoring the system MIDI Channel setting, default `OMNI`) as well as custom SysEx (`F0 7D 4C 41 ... F7`):
+
+| Message | Value / Range | Function |
+| --- | --- | --- |
+| `PC 0` / `PC 1` | — | Switch to `CH A` (`0`) / `CH B` (`1`) |
+| `PC 2`–`PC 8` | — | Select AMP model `0`–`6` on active channel |
+| `CC 10` | `0–63` / `64–127` | Switch to `CH A` / `CH B` |
+| `CC 11` | `0`–`2`, `3–127` | Shared `CAB` (`0`: Rock, `1`: Straight, `2`: Vintage, `>=3`: OFF) |
+| `CC 12` | `0–63` / `64–127` | Output Mute OFF / ON (`CC 81 >= 64` toggles) |
+| `CC 14` | `64–127` | Save current `CH A + CH B` and settings to App storage |
+| `CC 15` | `0–63` / `64–127` | Copy tone (`A -> B` / `B -> A`) |
+| `CC 16` | `0` / `1` / `2` / `3` | Auto Gain Match (`0`: Stop, `1`: Clear, `2`: Start `A->B`, `3`: Start `B->A`) |
+| `CC 17` / `CC 18` | `0–15` | Load (`17`) / Save (`18`) Preset `P01`–`P16` |
+| `CC 20–25` | `0–127` | Active CH: `AMP` (`20`), `GATE` (`21`), `INPUT` (`22`), `OUTPUT` (`23`), `COLOR` (`24`), `DELAY` (`25`) |
+| `CC 30–35` / `CC 40–45` | `0–127` | Direct `CH A` (`30–35`) / `CH B` (`40–45`) knobs |
+| `CC 50` / `CC 51–60` | `0–127` | 4-Band Post EQ Enable (`50`) / Freq, Gain, Q parameters (`51–60`) |
 
 ## Changes
 
-- **0.9.3** — 2ch 専用 16 プリセット管理（`P01..P16`）、1 秒チャンネル切替バナー＆同アンプ CH B 白アクセント表示、操作表記を `KNOB` / `FSW` へ刷新。同梱モジュールを Resona Lab 標準構成（`org.nslab.liteamp-box.fx.pre` / `.fx.post`）へ統合し、Creator Lab モバイル／Web コントローラを内蔵。`LiteAmp Post 0.9.2` に 10 Hz DC ブロッカーと 18 kHz LPF を追加し、無入力時の残留ノイズを解消。
-- **0.9.2** — Auto Gain Match を「A 基準で B 調整 / B 基準で A 調整」の 2 モードに拡張。外部 MIDI CC / SysEx 全機能対応と Creator Lab / Web ユーティリティ対応を実装。
-- **0.9.0** — プレリリース版として Box App / Pre / Post のバージョン体系を統一。2ch NAM（待機経路自動判定＋クロスフェード）、共通 Cab IR（OFF 可）、4-Band EQ、設定画面および安全機能を統合。
+- **0.9.3** — Added 16 dedicated 2-channel presets (`P01`–`P16`), 1-second channel switch overlay banner with white accent & LED on same-amp `CH B`, and updated hardware UI hints to `KNOB` / `FSW`. Bundled `LiteAmp Pre 0.9.0` and `LiteAmp Post 0.9.2` as owned Resona Lab algorithms (`org.nslab.liteamp-box.fx.pre` / `.fx.post`) with an enabled Creator Lab Mobile/Web Controller. Added a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF in `LiteAmp Post 0.9.2` to eliminate idle/gated residual noise.
+- **0.9.2** — Added dual-direction Auto Gain Match (`A->B` and `B->A`), full MIDI CC & SysEx state/parameter sync, and web utility support.
+- **0.9.0** — Initial pre-release unifying Box App / Pre / Post versioning with 2-channel NAM switching, standby path handling, shared Cab IR (`OFF` supported), 4-Band Post EQ, and `CONFIG AUDIO` safety options.
