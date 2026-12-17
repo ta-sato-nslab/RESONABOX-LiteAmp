@@ -1,33 +1,47 @@
 # RESONABOX-LiteAmp
 
-NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App として再構成したプロジェクトです。
+NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App（`v0.9.3`）として構成したリポジトリです。Resona Lab 標準構成（同梱アルゴリズム＋内蔵 Mobile/Web コントローラ＋Community 用 README/カバー画像）に対応しています。
 
 ## 構成
+
 | パス | 内容 |
-|---|---|
-| `projects/liteamp-box` | Box App 本体（UI・操作・2ch 切替・LED 連動） |
-| `projects/liteamp-pre` | Pre モジュール（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
-| `projects/liteamp-post` | Post モジュール（Cab 補正 / COLOR / Analog Delay / Output / Mute） |
-| `projects/liteamp-tuner` | クロマチック・チューナーの試作用 DSP モジュール |
+| --- | --- |
+| `projects/liteamp-box` | Box App 本体（2ch UI・16 プリセット・切替バナー/白色 LED・MIDI/SysEx・Creator Lab プロジェクト） |
+| `projects/liteamp-box/algorithms/liteamp-pre` | 同梱 Pre モジュール `0.9.0`（Gate / Input / Pre-NAM EQ / チャンネルフェード） |
+| `projects/liteamp-box/algorithms/liteamp-post` | 同梱 Post モジュール `0.9.2`（10 Hz DC ブロッカー / 18 kHz LPF / 4-Band EQ / COLOR / Delay / Output / Gain Match / Mute） |
+| `projects/liteamp-box/controller` | Creator Lab 同梱コントローラ（モバイル Bluetooth MIDI / デスクトップ Web MIDI） |
+| `projects/liteamp-box/images` | Resona Lab 用カバー画像（`cover.png`）および画面スクリーンショット |
 | `library/nam/liteamp` | LiteAmp NAM モデル 7 種 |
 | `library/ir/liteamp` | Cab IR 3 種（Rock / Straight / Vintage） |
 | `library/rpk/custom` | ビルド済み `.rpk` |
-| `scripts` | 起動 / 純正 App 復帰 / Pre・Post 更新 / Webユーティリティ起動 |
-| `web` | ブラウザ用ユーティリティ（USB/BLE MIDI・リアルタイム編集・NAM/IR 入替・ゲインマッチ） |
+| `scripts` | 一括検証・実機導入 / 起動 / 純正 App 復帰 / Pre・Post 更新 / Web ユーティリティ起動 |
+| `web` | スタンドアロン Web ユーティリティ（USB/BLE MIDI・NAM/IR 入替・IR ゲインマッチ・グローバル設定） |
 | `docs/liteamp-box-spec.md` | 仕様と実機検証結果 |
 | `docs/liteamp-midi.md` | 外部 MIDI CC/PC アサイン一覧・SysEx・Web ユーティリティ仕様 |
 
+## 注意事項（事前バックアップ推奨）
+
+LiteAmp は専用モデルストレージを持たず、**RESONA BOX 本体の NAM スロット（既定: 24〜30）および Cab IR スロット（既定: 28〜30）** を参照・共有します。LiteAmp 用に NAM や IR を入れ替えると本体のスロットを上書きするため、導入・モデル入替の前に **Resona Lab 等でモデルおよびプリセット一式を事前にバックアップ** してください。
+
 ## 使い方（Creator Lab / `resona-lab` 必須、FW v1.06 で確認）
-1. NAM 24〜30、IR 28〜30 に付属モデルを取り込み、Preset 49 に LiteAmp Pre、Preset 50 に LiteAmp Post を入れる
-2. `scripts/use-liteamp.ps1` で Box App を起動
-3. 純正 App に戻す: `scripts/use-factory.ps1`
-4. Pre / Post を更新: `scripts/update-liteamp-post.ps1 pre|post`
-5. PC ユーティリティ起動:
+
+1. NAM 24〜30、IR 28〜30 に付属モデル（または任意のモデル）を取り込む。
+2. **Resona Lab GUI で導入する場合**:
+   - Resona Lab で `projects/liteamp-box` を開いてビルド／実機インストールを実行すると、同梱アルゴリズム（`LiteAmp Pre` / `LiteAmp Post`）と Box App 本体がまとめて導入されます。
+   - モバイルアプリ（Creator Lab Mobile）の **Control** タブから同梱コントローラ（Bluetooth MIDI）で操作できます。
+3. **CLI / スクリプトで導入する場合**:
+   - `resona-lab app prepare-install projects/liteamp-box` でプラン生成後、`resona-lab app install-plan` で一括導入（または `scripts/deploy-liteamp.ps1` で PC テスト・プリセット退避・実機導入・照合まで自動実行）。
+   - 純正 App に戻す: `scripts/use-factory.ps1`
+   - LiteAmp 再起動: `scripts/use-liteamp.ps1`
+4. **スタンドアロン Web ユーティリティ（NAM/IR 入替含む）**:
    - **ローカル**: `scripts/start-utility.ps1`（`http://localhost:8765/`）
-   - **GitHub Pages (HTTPS)**: リポジトリの `Settings → Pages → Source: GitHub Actions` を有効にすると [`.github/workflows/pages.yml`](.github/workflows/pages.yml) により `web/` が自動公開され、ブラウザだけで Web MIDI / Chrome Bluetooth MIDI がそのまま動作します（`?demo=1` で実機なしデモ可）
+   - **GitHub Pages (HTTPS)**: `Settings → Pages → Source: GitHub Actions` により [`.github/workflows/pages.yml`](.github/workflows/pages.yml) から `web/` が公開され、ブラウザだけで Web MIDI / Chrome Bluetooth MIDI が動作します（`?demo=1` でデモ動作可）。
 
-詳細は [docs/liteamp-box-spec.md](docs/liteamp-box-spec.md) を参照。`ResonaLab/` 本体と実機バックアップは含みません。
+詳細は [projects/liteamp-box/README.md](projects/liteamp-box/README.md)（Community 公開用ドキュメント）、[docs/liteamp-box-spec.md](docs/liteamp-box-spec.md)、[docs/liteamp-midi.md](docs/liteamp-midi.md) を参照してください。`ResonaLab/` 本体と実機バックアップはリポジトリに含みません。
 
-LiteAmp 1.2.0 は、2基の NAM を常駐できる場合はそれを優先し、チャンネルの切り替えに短いフェードを使います。Enc2 長押しはギター出力のミュートです。新しいフェードには LiteAmp Pre 1.1.0 を使用します。
+## ライセンス
 
-実装変更後は [`scripts/deploy-liteamp.ps1`](scripts/deploy-liteamp.ps1) で、PC テスト、プリセットの退避、実機導入、更新対象外プリセットと音声グラフの確認まで行います。導入後の再照合は `-Action Verify`、NAM の数と DSP 負荷の取得は `-Action Measure` を使います。
+- **ソフトウェア（Box App / Pre / Post / Controller / Web Utility）**: Copyright © 2026 n-s-lab.tokyo
+  - Resona SDK を使用しているため **GNU General Public License v3.0（GPL-3.0）** の下で公開しています。ライセンス全文は [`LICENSE`](LICENSE) を参照してください。
+- **サードパーティ・アセット通知**:
+  - 組み込みフォント **Chakra Petch**（SIL Open Font License 1.1）および `library/` 配下のモデル／IR アセットの詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。

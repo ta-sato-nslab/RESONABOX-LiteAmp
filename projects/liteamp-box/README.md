@@ -85,3 +85,9 @@ LiteAmp responds to standard MIDI Program Change and Control Change messages (ho
 - **0.9.3** — Added 16 dedicated 2-channel presets (`P01`–`P16`), 1-second channel switch overlay banner with white accent & LED on same-amp `CH B`, and updated hardware UI hints to `KNOB` / `FSW`. Bundled `LiteAmp Pre 0.9.0` and `LiteAmp Post 0.9.2` as owned Resona Lab algorithms (`org.nslab.liteamp-box.fx.pre` / `.fx.post`) with an enabled Creator Lab Mobile/Web Controller. Added a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF in `LiteAmp Post 0.9.2` to eliminate idle/gated residual noise.
 - **0.9.2** — Added dual-direction Auto Gain Match (`A->B` and `B->A`), full MIDI CC & SysEx state/parameter sync, and web utility support.
 - **0.9.0** — Initial pre-release unifying Box App / Pre / Post versioning with 2-channel NAM switching, standby path handling, shared Cab IR (`OFF` supported), 4-Band Post EQ, and `CONFIG AUDIO` safety options.
+
+## License & Third-Party Notices
+
+- **Software License**: Copyright © 2026 n-s-lab.tokyo. Built with the **Resona SDK** and licensed under the **GNU General Public License v3.0 (GPL-3.0)**. Full source code and license text are available at <https://github.com/ta-sato-nslab/RESONABOX-LiteAmp>.
+- **Third-Party Font**: Embeds bitmap glyphs generated from **Chakra Petch** (Copyright 2018 The Chakra Petch Project Authors, <https://github.com/m4rc1e/Chakra-Petch.git>), licensed under the **SIL Open Font License, Version 1.1 (OFL-1.1)**. The font software remains under OFL-1.1 and may not be sold by itself.
+
