@@ -8,16 +8,16 @@
   Comments like this one are not shown on the page.
 -->
 
-**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`1.1.0`) and **LiteAmp Post** (`1.1.0`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller**, full external MIDI support, and a full-featured **Web Utility** hosted on GitHub Pages (<https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>).
+**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`1.2.0`) and **LiteAmp Post** (`1.2.0`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller**, full external MIDI support, and a full-featured **Web Utility** hosted on GitHub Pages (<https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>).
 
-![LiteAmp Main Screen](images/main.png)
+![LiteAmp](images/hero.png)
 
 ## Important Notice (Before Installing)
 
 - **Please back up your RESONA BOX NAM / IR slots before loading custom models**:
   LiteAmp does not use isolated model storage; it directly references shared **NAM slots (default: 24–30)** and **Cab IR slots (default: 28–30)** on your RESONA BOX. Loading or swapping custom NAM captures or Cab IRs for LiteAmp will **overwrite those slots on the device**, so please back up your existing models and presets in Resona Lab before installing or modifying slots.
 - **Bundled Modules & Existing Presets**:
-  **LiteAmp Pre (`1.1.0`)** and **LiteAmp Post (`1.1.0`)** are installed automatically alongside the Box App when deployed from Resona Lab, without wiping your existing factory/user presets (`1–50`).
+  **LiteAmp Pre (`1.2.0`)** and **LiteAmp Post (`1.2.0`)** are installed automatically alongside the Box App when deployed from Resona Lab, without wiping your existing factory/user presets (`1–50`).
 
 ## Key Features
 
@@ -30,8 +30,8 @@
 - **16 Dedicated 2-Channel Tone Presets (`P01`–`P16`)**:
   Store, recall, and delete 16 LiteAmp-specific presets (`P01`–`P16`) holding both channels and shared Cab settings inside App storage (with 12-character ASCII naming via the Controller or MIDI SysEx).
 - **Custom Pre / Post DSP Stages**:
-  - **LiteAmp Pre (`1.1.0`)**: 1-knob noise gate tuned for unamplified guitar input (`OFF`, `-79` to `0 dB`), fine `0.1 dB`-step Input Gain (`-24.0` to `+12.0 dB`), and gain-linked Pre-NAM EQ.
-  - **LiteAmp Post (`1.1.0`)**: High-resolution **OUTPUT** taper, **COLOR** tone shaper (`-100%` to `+100%`), 1-knob analog-voiced **DELAY** (`0`–`100%`), shared 4-Band Parametric Post EQ, plus a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF to eliminate silent/gated DC offset and ultrasonic cab self-oscillation.
+  - **LiteAmp Pre (`1.2.0`)**: 1-knob noise gate tuned for unamplified guitar input (`OFF`, `-79` to `0 dB`), fine `0.1 dB`-step Input Gain (`-24.0` to `+12.0 dB`), and gain-linked Pre-NAM EQ.
+  - **LiteAmp Post (`1.2.0`)**: High-resolution **OUTPUT** taper, **COLOR** tone shaper (`-100%` to `+100%`), 1-knob analog-voiced **DELAY** (`0`–`100%`), shared 4-Band Parametric Post EQ, plus a normalized 10 Hz DC blocker and 18 kHz Butterworth LPF to eliminate silent/gated DC offset and ultrasonic cab self-oscillation.
 - **Auto Gain Match (`A -> B` / `B -> A`)**:
   Choose either `CH A` as reference (`MATCH A->B`) or `CH B` as reference (`MATCH B->A`), play the same phrase on both channels, and LiteAmp live-trims the target channel up to `±24 dB` and displays a dedicated full-screen `MATCH RESULT` view with the recommended `OUTPUT` setting (`FSW:SET OUT` applies it directly to the target channel; `CLEAR` resets compensation).
 - **Live & Studio Utilities**:
@@ -75,6 +75,8 @@ The entire UI accent color shifts to match each amp model!
 5. **Auto Gain Match**: Open `SETTINGS > AUTO GAIN MATCH`, choose `MATCH A->B` or `MATCH B->A`, and play the prompt phrases on `CH A` and `CH B`. Select `CLEAR` to remove gain offset.
 6. **Creator Lab Controller / Web Utility / MIDI**: Open the **Control** tab in the LIVTRA Creator Lab mobile app (Bluetooth MIDI), use the online Web Utility at <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/> (USB MIDI / Chrome Bluetooth MIDI—supports 16 presets, NAM/IR swaps with IR gain matching, and global settings; append `?demo=1` to preview without hardware), or connect via Web MIDI to edit tones remotely.
 
+![LiteAmp Main Screen](images/main.png)
+
 ![CH B Switch Banner (Same-Amp White Accent)](images/channel-switch.png)
 
 ![SETTINGS Menu](images/settings.png)
@@ -109,6 +111,7 @@ LiteAmp responds to standard MIDI Program Change and Control Change messages (ho
 
 ## Changes
 
+- **1.2.0** — Added square (1:1) cover artwork for Creator Lab cards, featured the widescreen hero banner at the top of the README, and updated project metadata.
 - **1.1.0** — Upgraded `INPUT` (`0.1 dB` steps) and `OUTPUT` (`0.1%` permille taper) resolution with 4-tier velocity-sensitive `FSW` encoder acceleration; reworked on-device Auto Gain Match to unmute live audio during `SETTINGS` measurement, support `±24 dB` compensation, and show a full-screen `MATCH RESULT` screen with the recommended target `OUTPUT` value (`FSW:SET OUT`); updated MIDI SysEx to protocol v2 across Box/Controller/Web Utility and streamlined the Web Utility by removing the CH A/B Auto Gain Match panel (keeping browser-side IR Gain Match).
 - **1.0.0** — Initial public release for RESONA BOX (2-channel NAM amp simulator with low-lag same-amp switching, 16 presets, shared Cab IR / OFF, 1-second switch banner with white same-amp CH B accent & LED, LiteAmp Pre/Post 1.0.0 DSP modules, Auto Gain Match A↔B, 4-Band Post EQ, built-in Creator Lab Mobile/Web Controller, external MIDI support, and online Web Utility).
 

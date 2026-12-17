@@ -313,7 +313,7 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-box.fx.pre", "LiteAmp Pre", "1.1.0",
+    "org.nslab.liteamp-box.fx.pre", "LiteAmp Pre", "1.2.0",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,

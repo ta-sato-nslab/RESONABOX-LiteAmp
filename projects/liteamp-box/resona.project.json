@@ -1,11 +1,11 @@
 {
   "name": "LiteAmp",
   "id": "org.nslab.liteamp-box",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "developer": "n-s-lab.tokyo",
   "api": 1,
   "kind": "app",
-  "description": "2-ch NAM amp sim Box App.<br>NOTE: Uses NAM/IR slots (24-30/28-30); back up before replacing.<br>Features:<br>- 16 presets, 3 original CabIRs<br>- Low-lag CH switch on same amp<br>- Gate/Pre-EQ/COLOR/Delay/4-Band EQ<br>- Auto Gain Match, MIDI & Mobile/Web Controller",
+  "description": "2-ch NAM based amp sim Box App. [NOTE]: Uses system NAM/IR slots (24-30/28-30); back up before replacing. 7 original Ampmodel, 3 original CabIRs,  Gate/Pre-EQ/COLOR/Delay/4-Band EQ ,MIDI & Mobile/Web Controller",
   "sources": [
     "src/app.cpp"
   ]

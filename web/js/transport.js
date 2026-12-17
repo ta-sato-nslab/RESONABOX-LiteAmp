@@ -398,7 +398,7 @@ export function openDemoTransport({ onMessage } = {}) {
     };
     if (op === 0x01) {
       const str = (t) => { const b = enc(t); return [b.length, ...b]; };
-      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.1.0'), ...str('')]));
+      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('1.2.0'), ...str('')]));
     }
     if (op === 0xa3) {
       const sub = pl[0], d = pl.subarray(1);

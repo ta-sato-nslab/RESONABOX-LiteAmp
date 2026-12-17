@@ -18,7 +18,7 @@
   "target": {
     "appId": "org.nslab.liteamp-box",
     "appName": "LiteAmp",
-    "appVersion": "1.1.0",
+    "appVersion": "1.2.0",
     "protocolVersion": 1
   },
   "version": 1

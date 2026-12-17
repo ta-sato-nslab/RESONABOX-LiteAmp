@@ -1,7 +1,7 @@
 {
   "name": "LiteAmp Pre",
   "id": "org.nslab.liteamp-box.fx.pre",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "developer": "n-s-lab.tokyo",
   "api": 1,
   "description": "LiteAmp pre-NAM stage: unamplified-input 1-knob Gate, Input Gain, and gain-linked Pre-NAM EQ",
