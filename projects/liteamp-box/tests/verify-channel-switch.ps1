@@ -38,7 +38,7 @@ if ($BuildPackages) {
         if ($LASTEXITCODE -ne 0) { throw 'LiteAmp Post package build failed.' }
         $postInfo = & $cli pack info (Join-Path $post 'build/org-nslab-liteamp-post.rpk')
         if ($LASTEXITCODE -ne 0 -or ($postInfo -join "`n") -notmatch 'LiteAmp Post 1\.1\.3 \(org\.nslab\.liteamp-post\)') {
-            throw 'LiteAmp Post 1.1.3 package verification failed.'
+            throw 'LiteAmp Post 0.9.0 package verification failed.'
         }
         & $cli app build $project
         if ($LASTEXITCODE -ne 0) { throw 'LiteAmp Box App build failed.' }

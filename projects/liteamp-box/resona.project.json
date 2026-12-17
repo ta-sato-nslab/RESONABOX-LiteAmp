@@ -1,7 +1,7 @@
 {
   "name": "LiteAmp",
   "id": "org.nslab.liteamp-box",
-  "version": "1.3.4",
+  "version": "0.9.0",
   "api": 1,
   "kind": "app",
   "description": "2-channel NAM amp simulator Box App with shared Cab IR, Gain-linked Pre-EQ, COLOR shaper, 1-knob Delay, and Chakra Petch neon UI",

@@ -527,7 +527,7 @@ static void prepare_standby_nam(AppState *s)
     if (s->h_fader[0] && s->h_fader[1]) return;
     for (uint8_t ch = 0u; ch < 2u; ++ch) {
         g_fx.clear_error();
-        s->h_fader[ch] = g_fx.pack("org.nslab.liteamp-pre", "1.1.0");
+        s->h_fader[ch] = g_fx.pack("org.nslab.liteamp-pre", "0.9.0");
         if (!s->h_fader[ch] || g_fx.param(s->h_fader[ch], 4u, 1.0f) != RESONA_OK) break;
         if (g_fx.param(s->h_fader[ch], kPreActiveParam, 0.0f) != RESONA_OK) break;
         if (ch == 1u) return;
@@ -685,7 +685,7 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
     for (int c = 0; c < 2; ++c) {
         if (!s->h_pre[c]) {
             g_fx.clear_error();
-            s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre", "1.1.0");
+            s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre", "0.9.0");
             if (!s->h_pre[c] && g_fx.error() == RESONA_ERR_PACK_VERSION) {
                 g_fx.clear_error();
                 s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre");
@@ -724,13 +724,13 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
 
     if (!s->h_post) {
         g_fx.clear_error();
-        s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
+        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
         if (!s->h_post) {
             char message[64];
-            snprintf(message, sizeof(message), "LiteAmp: Post 1.1.3 unavailable (%d)", g_fx.error());
+            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.0 unavailable (%d)", g_fx.error());
             P->log(message);
             g_fx.clear_error();
-            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.0");
+            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
         }
         s->config_post = s->h_post != 0u;
         if (!s->h_post && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
@@ -1900,7 +1900,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "1.3.4",
+    "org.nslab.liteamp-box", "LiteAmp", "0.9.0",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

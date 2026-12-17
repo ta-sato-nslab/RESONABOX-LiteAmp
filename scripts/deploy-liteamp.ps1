@@ -1,4 +1,4 @@
-param([ValidateSet('Deploy','Inspect','Measure','Verify','ProbeNam','ProbeNoCab')][string]$Action = 'Deploy',
+﻿param([ValidateSet('Deploy','Inspect','Measure','Verify','ProbeNam','ProbeNoCab')][string]$Action = 'Deploy',
       [ValidateRange(1, 60)][int]$Samples = 1)
 
 $ErrorActionPreference = 'Stop'
@@ -96,9 +96,9 @@ function Confirm-Deployment($Run) {
     $postEntry = $postPlan.snapshot.effects[0].source.id
     $installedPost = @($graph.Effects | Where-Object { $_.id -eq 'org.nslab.liteamp-post' })
     if ($installedPost.Count -lt 1 -or @($installedPost | Where-Object {
-        $_.entry -ne $postEntry -or $_.version -ne '1.1.3' -or $_.param_count -lt 18
+        $_.entry -ne $postEntry -or $_.version -ne '0.9.0' -or $_.param_count -lt 18
     }).Count) {
-        throw "音声グラフ内の Post 1.1.3 が更新した RPK と一致しません。退避先 $Run"
+        throw "音声グラフ内の Post 0.9.0 が更新した RPK と一致しません。退避先 $Run"
     }
 
     $before = Join-Path $Run 'presets-before.json'
