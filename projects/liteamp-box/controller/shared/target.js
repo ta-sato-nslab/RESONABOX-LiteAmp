@@ -1,1 +1,1 @@
-export const target = Object.freeze({"appId":"org.example.liteamp","appVersion":"0.1.0","protocolVersion":1});
+export const target = Object.freeze({"appId":"org.nslab.liteamp-box","appName":"LiteAmp","appVersion":"0.9.3","protocolVersion":1});

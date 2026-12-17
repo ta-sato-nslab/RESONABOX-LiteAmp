@@ -907,6 +907,62 @@ static void init_flat_cab(resona_effect_handle h)
     g_fx.param(h, 2u, 0.5f);
 }
 
+static resona_effect_handle create_pre_pack()
+{
+    g_fx.clear_error();
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.pre", "0.9.0");
+    if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-box.fx.pre");
+    }
+    if (!h) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-pre", "0.9.0");
+        if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
+            g_fx.clear_error();
+            h = g_fx.pack("org.nslab.liteamp-pre");
+        }
+    }
+    return h;
+}
+
+static resona_effect_handle create_post_pack(bool *out_config_post)
+{
+    g_fx.clear_error();
+    resona_effect_handle h = g_fx.pack("org.nslab.liteamp-box.fx.post", "0.9.2");
+    if (!h && g_fx.error() == RESONA_ERR_PACK_VERSION) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-box.fx.post");
+    }
+    if (!h) {
+        if (P && P->log) {
+            char message[64];
+            snprintf(message, sizeof(message), "LiteAmp: owned Post unavailable (%d)", g_fx.error());
+            P->log(message);
+        }
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-post", "0.9.2");
+    }
+    if (!h) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-post", "0.9.1");
+    }
+    if (!h) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
+    }
+    if (!h && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
+    }
+    if (out_config_post) *out_config_post = (h != 0u);
+    if (!h && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
+        g_fx.clear_error();
+        h = g_fx.pack("org.nslab.liteamp-post", "1.0.0");
+    }
+    return h;
+}
+
 static void prepare_standby_nam(AppState *s)
 {
     const uint8_t want = s->store.ch[s->store.active_ch ^ 1u].amp;
@@ -937,8 +993,7 @@ static void prepare_standby_nam(AppState *s)
 
     if (s->h_fader[0] && s->h_fader[1]) return;
     for (uint8_t ch = 0u; ch < 2u; ++ch) {
-        g_fx.clear_error();
-        s->h_fader[ch] = g_fx.pack("org.nslab.liteamp-pre", "0.9.0");
+        s->h_fader[ch] = create_pre_pack();
         if (!s->h_fader[ch] || g_fx.param(s->h_fader[ch], 4u, 1.0f) != RESONA_OK) break;
         if (g_fx.param(s->h_fader[ch], kPreActiveParam, 0.0f) != RESONA_OK) break;
         if (ch == 1u) return;
@@ -1095,12 +1150,7 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
 
     for (int c = 0; c < 2; ++c) {
         if (!s->h_pre[c]) {
-            g_fx.clear_error();
-            s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre", "0.9.0");
-            if (!s->h_pre[c] && g_fx.error() == RESONA_ERR_PACK_VERSION) {
-                g_fx.clear_error();
-                s->h_pre[c] = g_fx.pack("org.nslab.liteamp-pre");
-            }
+            s->h_pre[c] = create_pre_pack();
         }
     }
 
@@ -1134,28 +1184,7 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
     }
 
     if (!s->h_post) {
-        g_fx.clear_error();
-        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.2");
-        if (!s->h_post) {
-            char message[64];
-            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.2 unavailable (%d)", g_fx.error());
-            P->log(message);
-            g_fx.clear_error();
-            s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.1");
-        }
-        if (!s->h_post) {
-            g_fx.clear_error();
-            s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
-        }
-        if (!s->h_post && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
-            g_fx.clear_error();
-            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
-        }
-        s->config_post = s->h_post != 0u;
-        if (!s->h_post && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
-            g_fx.clear_error();
-            s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.0.0");
-        }
+        s->h_post = create_post_pack(&s->config_post);
         if (s->config_post) {
             for (uint8_t i = 0; i < kEqFieldCount; ++i) push_eq_field(s, i, s->store.config.eq[i]);
             g_fx.param(s->h_post, kPostEqEnable, (float)s->store.config.eq_enabled);

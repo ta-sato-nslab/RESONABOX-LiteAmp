@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../../../..')).Path
 $compiler = Join-Path $root 'ResonaLab/host-toolchain/bin/clang++.exe'
 $outputDir = Join-Path $PSScriptRoot '../build/tests'
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null

@@ -1,12 +1,12 @@
 {
-  "enabled": false,
+  "enabled": true,
   "entries": {
     "mobile": "mobile/index.html",
     "web": "web/index.html"
   },
   "entry": "mobile/index.html",
   "format": "clcontrol",
-  "id": "org.example.liteamp.controller",
+  "id": "org.nslab.liteamp-box.controller",
   "interfaces": [
     "web",
     "mobile"
@@ -16,8 +16,9 @@
     "midi"
   ],
   "target": {
-    "appId": "org.example.liteamp",
-    "appVersion": "0.1.0",
+    "appId": "org.nslab.liteamp-box",
+    "appName": "LiteAmp",
+    "appVersion": "0.9.3",
     "protocolVersion": 1
   },
   "version": 1

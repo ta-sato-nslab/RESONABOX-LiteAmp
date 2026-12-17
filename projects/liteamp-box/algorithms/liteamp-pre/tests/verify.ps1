@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$project = Join-Path $root 'projects/liteamp-pre'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../../../..')).Path
+$project = Split-Path $PSScriptRoot -Parent
 $lab = Join-Path $root 'ResonaLab/resona-lab.exe'
 & (Join-Path $PSScriptRoot 'test-active-fade.ps1')
 foreach ($operation in @('build', 'check')) {

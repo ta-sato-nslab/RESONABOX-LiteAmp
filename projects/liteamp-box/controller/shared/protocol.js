@@ -1,7 +1,251 @@
-// App-side companion.h implements this CC protocol on either USB or BT MIDI.
-export const protocol = Object.freeze({version:1, channel:0, valueCC:20, queryCC:21});
-export const encodeValue = value => [0xb0 | protocol.channel, protocol.valueCC, Math.round(Math.max(0,Math.min(1,value))*127)];
-export const encodeQuery = () => [0xb0 | protocol.channel, protocol.queryCC, 0];
-export function decodeValue(bytes) {
-  return bytes.length===3 && bytes[0]===(0xb0|protocol.channel) && bytes[1]===protocol.valueCC ? bytes[2]/127 : null;
+// LiteAmp Box App MIDI CC & SysEx (F0 7D 4C 41) protocol for Creator Lab controllers.
+
+export const LITEAMP_SYSEX_HEAD = [0xf0, 0x7d, 0x4c, 0x41]; // 7D 'L' 'A'
+
+export const DEFAULT_AMP_PALETTE = [
+  { id: 0, defaultName: 'BuzzHigain',   color: '#D3A34A' },
+  { id: 1, defaultName: 'GreatBasspre', color: '#FFE04D' },
+  { id: 2, defaultName: 'JetDrive',     color: '#3F9CFF' },
+  { id: 3, defaultName: 'JuiceFuzz',    color: '#FF8A22' },
+  { id: 4, defaultName: 'JuiceHigain',  color: '#FF8A22' },
+  { id: 5, defaultName: 'SonicDrive',   color: '#FF4055' },
+  { id: 6, defaultName: 'VirtualFuzz',  color: '#28E0A5' },
+];
+
+export const DEFAULT_CAB_NAMES = ['Rock', 'Straight', 'Vintage', 'OFF'];
+
+export const EQ_FIELDS = [
+  { key: 'lowHz',  band: 'LOW',   label: 'Low Freq',   unit: 'Hz', min: 20,   max: 500,   def: 120,  cc: 51, exactId: 17, log: true },
+  { key: 'lowDb',  band: 'LOW',   label: 'Low Gain',   unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 52, exactId: 18, scale: 0.5 },
+  { key: 'highHz', band: 'HIGH',  label: 'High Freq',  unit: 'Hz', min: 1000, max: 16000, def: 4000, cc: 53, exactId: 19, log: true },
+  { key: 'highDb', band: 'HIGH',  label: 'High Gain',  unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 54, exactId: 20, scale: 0.5 },
+  { key: 'mid1Hz', band: 'MID 1', label: 'Mid 1 Freq', unit: 'Hz', min: 40,   max: 12000, def: 350,  cc: 55, exactId: 21, log: true },
+  { key: 'mid1Db', band: 'MID 1', label: 'Mid 1 Gain', unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 56, exactId: 22, scale: 0.5 },
+  { key: 'mid1Q',  band: 'MID 1', label: 'Mid 1 Q',    unit: '',   min: 3,    max: 80,    def: 10,   cc: 57, exactId: 23, scale: 0.1 },
+  { key: 'mid2Hz', band: 'MID 2', label: 'Mid 2 Freq', unit: 'Hz', min: 40,   max: 12000, def: 1800, cc: 58, exactId: 24, log: true },
+  { key: 'mid2Db', band: 'MID 2', label: 'Mid 2 Gain', unit: 'dB', min: -24,  max: 24,    def: 0,    cc: 59, exactId: 25, scale: 0.5 },
+  { key: 'mid2Q',  band: 'MID 2', label: 'Mid 2 Q',    unit: '',   min: 3,    max: 80,    def: 10,   cc: 60, exactId: 26, scale: 0.1 },
+];
+
+export const CC = Object.freeze({
+  ACTIVE_CH: 10,
+  CAB: 11,
+  MUTE: 12,
+  CONFIG_BYPASS: 13,
+  SAVE: 14,
+  COPY_TONE: 15,
+  GAIN_MATCH: 16,
+  PRESET_LOAD: 17,
+  PRESET_SAVE: 18,
+  CH_A_BASE: 30,
+  CH_B_BASE: 40,
+  EQ_ENABLE: 50,
+  EQ_FIELD_BASE: 51,
+  DUMP_STATE: 102,
+});
+
+export const MATCH_PHASES = [
+  'Idle',
+  'Prepare CH A...',
+  'Measuring CH A (play now)',
+  'Switching to CH B...',
+  'Measuring CH B (play same phrase)',
+  'Gain Match Applied',
+  'Match Failed (check signal)',
+];
+
+export function pack7(raw) {
+  const out = [];
+  for (let g = 0; g < raw.length; g += 7) {
+    const end = Math.min(g + 7, raw.length);
+    let prefix = 0;
+    for (let b = 0; b < end - g; b++) {
+      if (raw[g + b] & 0x80) prefix |= (1 << b);
+    }
+    out.push(prefix);
+    for (let b = 0; b < end - g; b++) out.push(raw[g + b] & 0x7f);
+  }
+  return Uint8Array.from(out);
+}
+
+export function unpack7(data) {
+  const out = [];
+  let i = 0;
+  while (i < data.length) {
+    const prefix = data[i++];
+    for (let b = 0; b < 7 && i < data.length; b++) {
+      out.push(data[i++] | (((prefix >> b) & 1) << 7));
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+export function dbToOutputNorm(db) {
+  if (!Number.isFinite(db) || db <= -95.5) return 0;
+  if (db >= 24.0) return 100;
+  let x;
+  if (db < -24.0) {
+    const amp = Math.pow(10, db / 20);
+    const amp24 = Math.pow(10, -24 / 20);
+    x = 0.20 * (amp / amp24);
+  } else if (db <= 0.0) {
+    x = 0.20 + (db + 24.0) / 40.0;
+  } else {
+    x = 0.80 + db / 120.0;
+  }
+  return Math.max(0, Math.min(100, Math.round(x * 100)));
+}
+
+export function outputNormToDb(normPct) {
+  if (normPct <= 0) return -96.0;
+  const x = normPct * 0.01;
+  if (x <= 0.20) {
+    const amp = Math.pow(10, -24 / 20) * (x / 0.20);
+    return amp <= 1.6e-5 ? -96.0 : Math.max(-96.0, 20 * Math.log10(amp));
+  }
+  if (x <= 0.80) return -24.0 + (x - 0.20) * 40.0;
+  return (x - 0.80) * 120.0;
+}
+
+export const CH_KNOB_SPECS = [
+  {
+    key: 'gateTenths', idx: 1, label: 'GATE', min: 0, max: 800, step: 10, def: 0,
+    fmt: (v) => (v <= 0 ? 'OFF' : `${((-800 + v) / 10).toFixed(0)} dB`),
+  },
+  {
+    key: 'inputHalf', idx: 2, label: 'INPUT', min: -48, max: 24, step: 1, def: 0,
+    fmt: (v) => `${v > 0 ? '+' : ''}${(v * 0.5).toFixed(1)} dB`,
+  },
+  {
+    key: 'outNorm', idx: 3, label: 'OUTPUT', min: 0, max: 100, step: 1, def: 80,
+    fmt: (v) => (v <= 0 ? 'MUTE' : `${outputNormToDb(v) >= 0 ? '+' : ''}${outputNormToDb(v).toFixed(1)} dB`),
+  },
+  {
+    key: 'colorPct', idx: 4, label: 'COLOR', min: -100, max: 100, step: 2, def: 0,
+    fmt: (v) => (v === 0 ? 'OFF' : `${v > 0 ? '+' : ''}${v}%`),
+  },
+  {
+    key: 'delayPct', idx: 5, label: 'DELAY', min: 0, max: 100, step: 1, def: 0,
+    fmt: (v) => (v <= 0 ? 'OFF' : `${v}%`),
+  },
+];
+
+export function formatEqValue(field, val) {
+  if (field.unit === 'Hz') return `${val} Hz`;
+  if (field.unit === 'dB') return `${val > 0 ? '+' : ''}${(val * 0.5).toFixed(1)} dB`;
+  return (val * 0.1).toFixed(1);
+}
+
+// 14-bit signed SysEx SET_EXACT_PARAM (cmd = 0x03)
+export function encodeExactParam(targetId, value) {
+  const v = Math.round(value) & 0x3fff;
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x03, targetId & 0x7f, v & 0x7f, (v >> 7) & 0x7f, 0xf7]);
+}
+
+export function encodeGetState() {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x01, 0xf7]);
+}
+
+export function encodeGetPresets() {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x06, 0xf7]);
+}
+
+export function encodeSavePresetNamed(idx, name = '') {
+  const clean = String(name ?? '')
+    .split('')
+    .filter((ch) => {
+      const c = ch.charCodeAt(0);
+      return c >= 0x20 && c <= 0x7e;
+    })
+    .join('')
+    .trimEnd()
+    .slice(0, 12);
+  const nameBytes = Array.from(clean, (ch) => ch.charCodeAt(0) & 0x7f);
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x07, idx & 0x0f, ...nameBytes, 0xf7]);
+}
+
+export function encodeLoadPreset(idx) {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x08, idx & 0x0f, 0xf7]);
+}
+
+export function encodeDeletePreset(idx) {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x09, idx & 0x0f, 0xf7]);
+}
+
+export function encodeCC(cc, val, channel = 0) {
+  const ch = channel >= 1 && channel <= 16 ? (channel - 1) : 0;
+  return Uint8Array.from([0xb0 | ch, cc & 0x7f, Math.max(0, Math.min(127, Math.round(val)))]);
+}
+
+export function decodeLiteAmpSysEx(bytes) {
+  if (!bytes || bytes.length < 7 || bytes[0] !== 0xf0 || bytes[bytes.length - 1] !== 0xf7) return null;
+  if (bytes[1] !== 0x7d || bytes[2] !== 0x4c || bytes[3] !== 0x41) return null;
+
+  const cmd = bytes[4];
+  if (cmd === 0x12) {
+    const raw = unpack7(bytes.subarray(5, bytes.length - 1));
+    if (raw.length < 257) return null;
+    const slots = [];
+    for (let i = 0; i < 16; i++) {
+      const off = 1 + i * 16;
+      let name = '';
+      for (let j = 0; j < 12; j++) {
+        const c = raw[off + 4 + j];
+        if (c === 0) break;
+        if (c >= 0x20 && c <= 0x7e) name += String.fromCharCode(c);
+      }
+      slots.push({
+        index: i,
+        valid: raw[off] !== 0,
+        activeCh: raw[off + 1] & 1,
+        cab: raw[off + 2],
+        ch0Amp: raw[off + 3] & 0x0f,
+        ch1Amp: (raw[off + 3] >> 4) & 0x0f,
+        name: name || `PRESET ${String(i + 1).padStart(2, '0')}`,
+      });
+    }
+    return { type: 'presets', activePreset: raw[0] & 0x0f, slots };
+  }
+  if (cmd !== 0x11) return null;
+
+  const raw = unpack7(bytes.subarray(5, bytes.length - 1));
+  if (raw.length < 70 || raw[0] !== 1) return null;
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const flags = raw[1];
+  const bfList = [64, 128, 256];
+
+  const readCh = (off) => ({
+    amp: raw[off],
+    gateTenths: dv.getUint16(off + 1, true),
+    inputHalf: raw[off + 3] - 48,
+    outNorm: raw[off + 4],
+    colorPct: raw[off + 5] - 100,
+    delayPct: raw[off + 6],
+  });
+
+  const eq = [];
+  for (let i = 0; i < 10; i++) eq.push(dv.getInt16(24 + i * 2, true));
+
+  return {
+    type: 'state',
+    activeCh: flags & 1,
+    muted: (flags & 0x02) !== 0,
+    configBypass: (flags & 0x04) !== 0,
+    eqEnabled: (flags & 0x08) !== 0,
+    sharedPre: (flags & 0x10) !== 0,
+    graphReady: (flags & 0x20) !== 0,
+    inMenu: (flags & 0x40) !== 0,
+    cab: raw[2],
+    blockFrames: bfList[raw[3]] ?? 64,
+    inLevel: raw[4],
+    outLevel: raw[5],
+    cpuPct: raw[6],
+    matchPhase: raw[7] & 0x0f,
+    matchTargetCh: (raw[7] >> 4) & 1,
+    activePreset: raw[15] & 0x0f,
+    ch: [readCh(8), readCh(16)],
+    eq,
+    ampSlots: Array.from(raw.subarray(44, 51)),
+    cabSlots: Array.from(raw.subarray(51, 54)),
+  };
 }

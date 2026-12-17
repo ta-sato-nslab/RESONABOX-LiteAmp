@@ -1,22 +1,9 @@
-# App Controller
+# LiteAmp Controller (Creator Lab Mobile & Web)
 
-This project keeps two interfaces and one shared protocol/state layer.
-`web/` is the desktop browser UI; `mobile/` is the touch UI. Both import `shared/`.
-The host provides MIDI transport, never device-specific application semantics.
+This directory contains the Creator Lab embedded controller (`clcontrol`) for **LiteAmp** (`org.nslab.liteamp-box` `v0.9.3`).
 
-Enable Web and/or Mobile in Creator Lab. Preview uses `?demo=1` and no hardware.
-Export writes a portable `.clcontrol` file and/or a static website folder.
-The source App ID/version are bound automatically by Creator Lab at build time.
+- `mobile/` — Touch interface used inside the LIVTRA Creator Lab mobile companion app over Bluetooth MIDI (`shared/creator.js`).
+- `web/` — Desktop browser interface using Web MIDI (`?demo=1` runs an in-memory simulator).
+- `shared/` — Real-time LiteAmp SysEx (`F0 7D 4C 41`) & MIDI CC protocol layer (`protocol.js`, `state.js`, `device.js`, `ui-helpers.js`), plus ResonaBridge identity verification (`identity.js`) and native mobile host bridge (`creator.js`).
 
-The example uses CC20 for a normalized value and CC21 to query it, channel 1.
-`device/companion.h` decodes both USB and BT events and sends device feedback.
-Call `creator_controller_event(platform,event,yourValue)` from your App's event
-handler and refresh its screen when it returns true. New app-blank projects are
-wired to this example; other App templates require integrating the handler or
-adapting `shared/protocol.js` to their own existing messages. This is an App-side
-SDK helper, not new firmware. Deploying headers never changes a physical device.
-
-`openDevice` verifies the target App identity/version before sending App messages.
-Desktop browsers need Web MIDI support; mobile native USB support depends on the
-companion host. BT packet framing is never implemented by controller authors.
-Keep framework outputs and assets local. Do not embed credentials in controllers.
+> Note: `device/companion.h` is a starter template reference left unused because `src/app.cpp` directly implements the full LiteAmp MIDI CC + SysEx protocol on USB and Bluetooth MIDI.

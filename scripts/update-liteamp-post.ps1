@@ -5,14 +5,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $exe  = Join-Path $root 'ResonaLab\resona-lab.exe'
-$proj = "projects\liteamp-$Target"
+$proj = "projects\liteamp-box\algorithms\liteamp-$Target"
 $preset = if ($Target -eq 'pre') { 49 } else { 50 }
 $name = if ($Target -eq 'pre') { 'LiteAmp Pre' } else { 'LiteAmp Post' }
 $dest = "library\rpk\custom\LiteAmp-" + (Get-Culture).TextInfo.ToTitleCase($Target) + ".rpk"
 
 & $exe check $proj | Select-Object -Last 1
 & $exe pack build $proj | Select-Object -Last 1
-Copy-Item "$proj\build\org-nslab-liteamp-$Target.rpk" $dest -Force
+Copy-Item "$proj\build\org-nslab-liteamp-box-fx-$Target.rpk" $dest -Force
 
 $unit = (& $exe storage view | Out-String | ConvertFrom-Json).unit
 $crc  = (& $exe presets status | Out-String | ConvertFrom-Json).bank_crc32

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path
 $compiler = Join-Path $root 'ResonaLab/host-toolchain/bin/clang++.exe'
 $sdk = Join-Path $root 'ResonaLab/sdk/include'
 $out = Join-Path $PSScriptRoot 'build/host-test.exe'

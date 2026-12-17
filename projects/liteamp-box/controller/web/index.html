@@ -1,31 +1,102 @@
 <!doctype html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>App Controller</title>
+  <title>LiteAmp Desktop Controller</title>
   <link rel="stylesheet" href="../shared/control.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <main>
-    <header>
-      <small class="brand">CREATOR LAB</small>
-      <h1>App Controller</h1>
-      <div class="connection">
-        <p id="status" role="status">Connect your Box App</p>
-        <button id="connect" type="button">Connect MIDI</button>
+    <header class="card topbar">
+      <div class="title-block">
+        <small class="brand">CREATOR LAB · LITEAMP v0.9.3</small>
+        <div class="conn-line">
+          <span id="connDot" class="dot" aria-hidden="true"></span>
+          <span id="status" role="status">Connect your Box App</span>
+        </div>
+      </div>
+      <div class="meter-row" aria-label="Levels and CPU">
+        <span>IN</span>
+        <div class="meter-bar"><div id="meterIn" class="meter-fill"></div></div>
+        <span>OUT</span>
+        <div class="meter-bar"><div id="meterOut" class="meter-fill"></div></div>
+        <span id="cpuText">CPU 0%</span>
+      </div>
+      <div class="top-actions">
+        <button id="btnChA" class="btn sm" type="button">ACTIVE: CH A</button>
+        <button id="btnChB" class="btn sm" type="button">ACTIVE: CH B</button>
+        <button id="btnMute" class="btn sm danger" type="button">MUTE</button>
+        <button id="btnSaveBox" class="btn sm" type="button">SAVE STATE</button>
+        <button id="connect" class="btn sm" type="button">Connect MIDI</button>
       </div>
     </header>
-    <section class="control" aria-label="App control">
-      <div class="control-heading">
-        <label for="value">App value</label>
-        <output id="readout" for="value">0%</output>
+
+    <section class="dual-grid">
+      <article class="card" id="cardCh0" aria-label="Channel A">
+        <div class="card-title">
+          <span>CH A · RHYTHM / CLEAN</span>
+          <span id="badgeCh0">ACTIVE</span>
+        </div>
+        <div id="ampGrid0" class="seg-grid"></div>
+        <div id="knobs0" class="knobs-wrap"></div>
+        <div class="ch-foot">
+          <button id="btnCopyAB" class="btn sm" type="button">COPY A → B</button>
+        </div>
+      </article>
+
+      <article class="card" id="cardCh1" aria-label="Channel B">
+        <div class="card-title">
+          <span>CH B · LEAD / DRIVE</span>
+          <span id="badgeCh1">STANDBY</span>
+        </div>
+        <div id="ampGrid1" class="seg-grid"></div>
+        <div id="knobs1" class="knobs-wrap"></div>
+        <div class="ch-foot">
+          <button id="btnCopyBA" class="btn sm" type="button">COPY B → A</button>
+        </div>
+      </article>
+    </section>
+
+    <section class="shared-grid">
+      <div class="card" aria-label="Presets">
+        <div class="card-title">
+          <span>PRESETS (P01..P16)</span>
+          <span id="activePresetBadge">P01</span>
+        </div>
+        <div class="preset-bar">
+          <select id="presetSelect" class="field" aria-label="Preset slot"></select>
+          <div class="preset-actions">
+            <input id="presetName" class="field" type="text" maxlength="12" placeholder="ASCII Name">
+            <button id="btnLoadPreset" class="btn sm" type="button">LOAD</button>
+            <button id="btnSavePreset" class="btn sm" type="button">SAVE</button>
+            <button id="btnDelPreset" class="btn sm danger" type="button">DEL</button>
+          </div>
+        </div>
       </div>
-      <div class="fader">
-        <input id="value" type="range" min="0" max="127" value="0" disabled>
-        <div class="scale" aria-hidden="true"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></div>
+
+      <div class="card" aria-label="Cab and Auto Gain Match">
+        <div class="card-title"><span>SHARED CAB IR &amp; AUTO GAIN MATCH</span></div>
+        <div id="cabGrid" class="seg-grid"></div>
+        <div class="match-bar">
+          <button id="btnMatchB" class="btn sm" type="button">MATCH (A基準→B)</button>
+          <button id="btnMatchA" class="btn sm" type="button">MATCH (B基準→A)</button>
+          <button id="btnMatchClear" class="btn sm" type="button">CLEAR</button>
+        </div>
+        <div id="matchStatus" class="status-pill">Gain Match: Ready</div>
       </div>
+    </section>
+
+    <section class="card" aria-label="Shared 4-Band EQ">
+      <div class="card-title">
+        <span>SHARED 4-BAND POST EQ</span>
+        <div class="eq-head">
+          <button id="btnEqToggle" class="btn sm" type="button">EQ: OFF</button>
+          <button id="btnEqRefresh" class="btn sm" type="button">SYNC</button>
+        </div>
+      </div>
+      <div id="eqList" class="eq-columns"></div>
     </section>
   </main>
   <script type="module" src="main.js"></script>

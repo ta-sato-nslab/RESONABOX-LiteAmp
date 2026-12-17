@@ -17,7 +17,7 @@ try {
     $env:RESONA_LAB_SDK_CACHE = Join-Path $build 'tuner-sdk-cache'
     $arguments = @('app', 'preview', ('"{0}"' -f $project), '--out', ('"{0}"' -f $output), '--event', 'customize:long')
     if ($Eq) {
-        $arguments += @('--event', 'selector:turn:4', '--event', 'selector:click')
+        $arguments += @('--event', 'selector:turn:5', '--event', 'selector:click')
         if ($EqDial -gt 0) { $arguments += @('--event', ('selector:turn:{0}' -f $EqDial)) }
     } elseif ($Page -gt 1) { $arguments += @('--event', ('selector:turn:{0}' -f (($Page - 1) * 3))) }
     $process = Start-Process -FilePath $cli -ArgumentList $arguments -WindowStyle Hidden -PassThru

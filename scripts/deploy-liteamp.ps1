@@ -5,8 +5,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'projects/liteamp-box'
 $build = Join-Path $project 'build'
-$pre = Join-Path $root 'projects/liteamp-pre/build/org-nslab-liteamp-pre.rpk'
-$post = Join-Path $root 'projects/liteamp-post/build/org-nslab-liteamp-post.rpk'
+$pre = Join-Path $project 'algorithms/liteamp-pre/build/org-nslab-liteamp-box-fx-pre.rpk'
+$post = Join-Path $project 'algorithms/liteamp-post/build/org-nslab-liteamp-box-fx-post.rpk'
 $cli = Join-Path $root 'ResonaLab/resona-lab.exe'
 
 function Invoke-Lab([string[]]$Arguments) {
@@ -91,7 +91,7 @@ function Confirm-Deployment($Run) {
     if (!$graph.Graph.active -or $graph.Graph.faults -or $graph.Nam.Count -lt 1) {
         throw "更新後の音声グラフが正常ではありません。退避先 $Run"
     }
-    $installedPre = @($graph.Effects | Where-Object { $_.id -eq 'org.nslab.liteamp-pre' })
+    $installedPre = @($graph.Effects | Where-Object { $_.id -eq 'org.nslab.liteamp-box.fx.pre' })
     $prePlan = Get-Content -LiteralPath (Join-Path $Run 'pre-install.json') -Raw | ConvertFrom-Json
     $preEntry = $prePlan.snapshot.effects[0].source.id
     if ($installedPre.Count -lt 2 -or @($installedPre | Where-Object entry -ne $preEntry).Count) {
@@ -99,11 +99,11 @@ function Confirm-Deployment($Run) {
     }
     $postPlan = Get-Content -LiteralPath (Join-Path $Run 'post-install.json') -Raw | ConvertFrom-Json
     $postEntry = $postPlan.snapshot.effects[0].source.id
-    $installedPost = @($graph.Effects | Where-Object { $_.id -eq 'org.nslab.liteamp-post' })
+    $installedPost = @($graph.Effects | Where-Object { $_.id -eq 'org.nslab.liteamp-box.fx.post' })
     if ($installedPost.Count -lt 1 -or @($installedPost | Where-Object {
-        $_.entry -ne $postEntry -or $_.version -ne '0.9.1' -or $_.param_count -lt 18
+        $_.entry -ne $postEntry -or $_.version -ne '0.9.2' -or $_.param_count -lt 18
     }).Count) {
-        throw "音声グラフ内の Post 0.9.1 が更新した RPK と一致しません。退避先 $Run"
+        throw "音声グラフ内の Post 0.9.2 が更新した RPK と一致しません。退避先 $Run"
     }
 
     $before = Join-Path $Run 'presets-before.json'
