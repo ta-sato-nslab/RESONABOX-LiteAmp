@@ -36,12 +36,16 @@ static resona::Effects g_fx;
 static constexpr uint32_t kNumAmps = 7u;
 static constexpr uint32_t kNumCabs = 3u;
 static constexpr uint32_t kCabOff = 3u;
-static constexpr uint32_t kStoreMagic = 0x4C413130u;  // 'LA10'
+static constexpr uint32_t kMaxModelSlots = 30u;
+static constexpr uint32_t kStoreMagic = 0x4C413130u;    // 'LA10'
+static constexpr uint32_t kSlotMapMagic = 0x4C415331u;  // 'LAS1'
 static constexpr uint32_t kTimerPoll = 1u;
 static constexpr uint32_t kTimerChannelSwitch = 2u;
 // Pre ramps over 12 ms. Allow one 256-frame block for parameter delivery before rerouting.
 static constexpr uint32_t kChannelSwitchHoldMs = 20u;
 static constexpr uint32_t kPreActiveParam = 3u;
+static constexpr uint8_t kDefaultAmpSlots[kNumAmps] = {23u, 24u, 25u, 26u, 27u, 28u, 29u};
+static constexpr uint8_t kDefaultCabSlots[kNumCabs] = {27u, 28u, 29u};
 
 struct AmpModelInfo {
     const char *name;
@@ -157,6 +161,13 @@ struct ConfigSettings {
     uint8_t bypass;
 };
 
+struct SlotMapSettings {
+    uint32_t magic;
+    uint8_t amp_slot[kNumAmps];  // 各 Amp 枠 0..6 に割り当てる実機 NAM スロット (0..29)
+    uint8_t cab_slot[kNumCabs];  // 各 Cab 枠 0..2 に割り当てる実機 IR スロット (0..29)
+    uint8_t reserved[2];
+};
+
 struct PersistentStore {
     uint32_t magic;
     ChannelParams ch[2];
@@ -165,6 +176,7 @@ struct PersistentStore {
     uint8_t legacy_dual_mode; // Preserve the layout of earlier saved settings.
     uint8_t reserved;
     ConfigSettings config;
+    SlotMapSettings slot_map;
 };
 
 struct AppState {
@@ -173,6 +185,12 @@ struct AppState {
     // Discovered storage entry IDs (0 if missing / simulator preview)
     uint32_t nam_entry_ids[kNumAmps];
     uint32_t cab_entry_ids[kNumCabs];
+    char nam_names[kMaxModelSlots][20];
+    bool nam_used[kMaxModelSlots];
+    char ir_names[kMaxModelSlots][20];
+    bool ir_used[kMaxModelSlots];
+    char amp_display_name[kNumAmps][20];
+    char cab_display_name[kNumCabs][20];
     bool has_pre_pack;
     bool has_post_pack;
 
@@ -206,6 +224,11 @@ struct AppState {
     uint32_t match_signal_ms;
     bool muted;
     int32_t block_frames; // 64, 128, 256
+    int32_t midi_channel; // 0 = OMNI, 1..16
+    bool midi_sync_active;
+    uint32_t last_midi_port;
+    bool midi_state_dirty;
+    uint32_t last_midi_push_ms;
     ChannelSwitch channel_switch;
     uint8_t pending_ch;
     uint32_t switch_due;
@@ -252,6 +275,39 @@ static bool streq_ci(const char *a, const char *b)
         if (ca != cb) return false;
     }
     return *a == '\0' && *b == '\0';
+}
+
+static bool str_contains_ci(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle) return false;
+    for (const char *h = hay; *h; ++h) {
+        const char *a = h;
+        const char *b = needle;
+        while (*a && *b) {
+            char ca = *a;
+            char cb = *b;
+            if (ca >= 'a' && ca <= 'z') ca = (char)(ca - 'a' + 'A');
+            if (cb >= 'a' && cb <= 'z') cb = (char)(cb - 'a' + 'A');
+            if (ca != cb) break;
+            ++a;
+            ++b;
+        }
+        if (*b == '\0') return true;
+    }
+    return false;
+}
+
+static void copy_label(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0u) return;
+    size_t i = 0u;
+    if (src) {
+        while (src[i] && i + 1u < cap) {
+            dst[i] = src[i];
+            ++i;
+        }
+    }
+    dst[i] = '\0';
 }
 
 // Exact LiteAmp OutputTaper: maps normalized [0..100] -> [-96..+24] dB
@@ -308,6 +364,10 @@ static void set_defaults(PersistentStore &st)
     st.active_ch = 0u;          // Start on CH A
     st.legacy_dual_mode = 0u;
     st.reserved = 0u;
+    st.slot_map = {};
+    st.slot_map.magic = kSlotMapMagic;
+    for (uint32_t i = 0u; i < kNumAmps; ++i) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
+    for (uint32_t i = 0u; i < kNumCabs; ++i) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
 }
 
 static void validate_store(PersistentStore &st)
@@ -315,6 +375,7 @@ static void validate_store(PersistentStore &st)
     if (st.magic != kStoreMagic) {
         set_defaults(st);
         st.config.magic = 0u;
+        st.slot_map.magic = 0u;
     }
     for (int c = 0; c < 2; ++c) {
         if (st.ch[c].amp >= kNumAmps) st.ch[c].amp = 5u;
@@ -336,6 +397,18 @@ static void validate_store(PersistentStore &st)
     }
     st.config.eq_enabled = !!st.config.eq_enabled;
     st.config.bypass = !!st.config.bypass;
+    if (st.slot_map.magic != kSlotMapMagic) {
+        st.slot_map = {};
+        st.slot_map.magic = kSlotMapMagic;
+        for (uint32_t i = 0u; i < kNumAmps; ++i) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
+        for (uint32_t i = 0u; i < kNumCabs; ++i) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
+    }
+    for (uint32_t i = 0u; i < kNumAmps; ++i) {
+        if (st.slot_map.amp_slot[i] >= kMaxModelSlots) st.slot_map.amp_slot[i] = kDefaultAmpSlots[i];
+    }
+    for (uint32_t i = 0u; i < kNumCabs; ++i) {
+        if (st.slot_map.cab_slot[i] >= kMaxModelSlots) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
+    }
 }
 
 static void save_store(AppState *s)
@@ -366,8 +439,20 @@ static void update_physical_led(AppState *s)
 
 static void scan_assets(AppState *s)
 {
-    for (uint32_t i = 0u; i < kNumAmps; ++i) s->nam_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
-    for (uint32_t i = 0u; i < kNumCabs; ++i) s->cab_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
+    for (uint32_t i = 0u; i < kNumAmps; ++i) {
+        s->nam_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
+        copy_label(s->amp_display_name[i], sizeof(s->amp_display_name[i]), kAmps[i].name);
+    }
+    for (uint32_t i = 0u; i < kNumCabs; ++i) {
+        s->cab_entry_ids[i] = RESONA_EFFECT_AUTO_MODEL;
+        copy_label(s->cab_display_name[i], sizeof(s->cab_display_name[i]), kCabNames[i]);
+    }
+    for (uint32_t i = 0u; i < kMaxModelSlots; ++i) {
+        s->nam_used[i] = false;
+        s->nam_names[i][0] = '\0';
+        s->ir_used[i] = false;
+        s->ir_names[i][0] = '\0';
+    }
     s->has_pre_pack = false;
     s->has_post_pack = false;
 
@@ -384,18 +469,16 @@ static void scan_assets(AppState *s)
         if (en.kind == RESONA_ENTRY_NAM) {
             const uint32_t idx = RESONA_ENTRY_INDEX(en.id);
             if (first_nam == RESONA_EFFECT_AUTO_MODEL) first_nam = idx;
-            for (uint32_t a = 0u; a < kNumAmps; ++a) {
-                if (streq_ci(en.name, kAmps[a].name)) {
-                    s->nam_entry_ids[a] = idx;
-                }
+            if (idx < kMaxModelSlots) {
+                s->nam_used[idx] = true;
+                copy_label(s->nam_names[idx], sizeof(s->nam_names[idx]), en.name);
             }
         } else if (en.kind == RESONA_ENTRY_IR) {
             const uint32_t idx = RESONA_ENTRY_INDEX(en.id);
             if (first_ir == RESONA_EFFECT_AUTO_MODEL) first_ir = idx;
-            for (uint32_t c = 0u; c < kNumCabs; ++c) {
-                if (streq_ci(en.name, kCabNames[c])) {
-                    s->cab_entry_ids[c] = idx;
-                }
+            if (idx < kMaxModelSlots) {
+                s->ir_used[idx] = true;
+                copy_label(s->ir_names[idx], sizeof(s->ir_names[idx]), en.name);
             }
         } else if (en.kind == RESONA_ENTRY_PACK) {
             if (streq_ci(en.name, "LiteAmp Pre")) s->has_pre_pack = true;
@@ -404,10 +487,43 @@ static void scan_assets(AppState *s)
     }
 
     for (uint32_t a = 0u; a < kNumAmps; ++a) {
-        if (s->nam_entry_ids[a] == RESONA_EFFECT_AUTO_MODEL) s->nam_entry_ids[a] = first_nam;
+        uint32_t chosen = RESONA_EFFECT_AUTO_MODEL;
+        const uint8_t mapped = s->store.slot_map.amp_slot[a];
+        if (mapped < kMaxModelSlots && s->nam_used[mapped]) {
+            chosen = mapped;
+        } else {
+            for (uint32_t idx = 0u; idx < kMaxModelSlots; ++idx) {
+                if (s->nam_used[idx] && streq_ci(s->nam_names[idx], kAmps[a].name)) {
+                    chosen = idx;
+                    break;
+                }
+            }
+            if (chosen == RESONA_EFFECT_AUTO_MODEL) chosen = first_nam;
+        }
+        s->nam_entry_ids[a] = chosen;
+        if (chosen < kMaxModelSlots && s->nam_names[chosen][0]) {
+            copy_label(s->amp_display_name[a], sizeof(s->amp_display_name[a]), s->nam_names[chosen]);
+        }
     }
+
     for (uint32_t c = 0u; c < kNumCabs; ++c) {
-        if (s->cab_entry_ids[c] == RESONA_EFFECT_AUTO_MODEL) s->cab_entry_ids[c] = first_ir;
+        uint32_t chosen = RESONA_EFFECT_AUTO_MODEL;
+        const uint8_t mapped = s->store.slot_map.cab_slot[c];
+        if (mapped < kMaxModelSlots && s->ir_used[mapped]) {
+            chosen = mapped;
+        } else {
+            for (uint32_t idx = 0u; idx < kMaxModelSlots; ++idx) {
+                if (s->ir_used[idx] && streq_ci(s->ir_names[idx], kCabNames[c])) {
+                    chosen = idx;
+                    break;
+                }
+            }
+            if (chosen == RESONA_EFFECT_AUTO_MODEL) chosen = first_ir;
+        }
+        s->cab_entry_ids[c] = chosen;
+        if (chosen < kMaxModelSlots && s->ir_names[chosen][0]) {
+            copy_label(s->cab_display_name[c], sizeof(s->cab_display_name[c]), s->ir_names[chosen]);
+        }
     }
 }
 
@@ -419,17 +535,20 @@ static void push_pre_active(AppState *s, uint8_t ch)
     if (has_fader) g_fx.param(s->h_fader[ch], kPreActiveParam, active ? 1.0f : 0.0f);
 }
 
-static void set_pre_channel(resona_effect_handle pre, const ChannelParams &cp)
+static void set_pre_channel(const AppState *s, resona_effect_handle pre, const ChannelParams &cp)
 {
     if (!pre) return;
     g_fx.param(pre, 0u, (float)cp.gate_tenths * 0.1f);
     g_fx.param(pre, 1u, (float)cp.input_half * 0.5f);
-    g_fx.param(pre, 2u, (cp.amp == 1u) ? 1.0f : 0.0f);  // GreatBasspre = full-range
+    const char *name = (s && cp.amp < kNumAmps) ? s->amp_display_name[cp.amp] : "";
+    const bool is_bass = (cp.amp == 1u && (!name[0] || streq_ci(name, "GreatBasspre"))) ||
+                         str_contains_ci(name, "bass");
+    g_fx.param(pre, 2u, is_bass ? 1.0f : 0.0f);
 }
 
 static void push_pre_params(AppState *s, uint8_t ch)
 {
-    set_pre_channel(s->h_pre[s->shared_pre ? 0u : ch], s->store.ch[ch]);
+    set_pre_channel(s, s->h_pre[s->shared_pre ? 0u : ch], s->store.ch[ch]);
 }
 
 static void push_post_channel_params(AppState *s)
@@ -459,12 +578,145 @@ static int push_eq_field(AppState *s, uint8_t row, int value)
     return g_fx.param(s->h_post, kPostEqFirst + row, (float)value * scale);
 }
 
+static void mark_dirty(AppState *s)
+{
+    s->dirty = true;
+    s->midi_state_dirty = true;
+}
+
+static size_t pack7_encode(const uint8_t *src, size_t len, uint8_t *dst)
+{
+    size_t out = 0u;
+    for (size_t g = 0u; g < len; g += 7u) {
+        size_t n = len - g;
+        if (n > 7u) n = 7u;
+        uint8_t prefix = 0u;
+        for (size_t b = 0u; b < n; ++b) {
+            if (src[g + b] & 0x80u) prefix |= (uint8_t)(1u << b);
+        }
+        dst[out++] = prefix;
+        for (size_t b = 0u; b < n; ++b) {
+            dst[out++] = src[g + b] & 0x7Fu;
+        }
+    }
+    return out;
+}
+
+static size_t unpack7_decode(const uint8_t *src, size_t len, uint8_t *dst, size_t cap)
+{
+    size_t i = 0u, out = 0u;
+    while (i < len && out < cap) {
+        const uint8_t prefix = src[i++];
+        for (size_t b = 0u; b < 7u && i < len && out < cap; ++b) {
+            dst[out++] = (uint8_t)(src[i++] | (((prefix >> b) & 1u) << 7));
+        }
+    }
+    return out;
+}
+
+static void put_u16_le(uint8_t *dst, uint16_t v)
+{
+    dst[0] = (uint8_t)(v & 0xFFu);
+    dst[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static uint8_t encode_bf_idx(int32_t bf)
+{
+    return (bf <= 64) ? 0u : (bf <= 128 ? 1u : 2u);
+}
+
+static int32_t decode_bf_idx(uint8_t idx)
+{
+    return (idx == 0u) ? 64 : (idx == 1u ? 128 : 256);
+}
+
+static void send_state_sysex(AppState *s, uint32_t port)
+{
+    if (!P || !P->midi_send) return;
+    uint8_t raw[70];
+    memset(raw, 0, sizeof(raw));
+
+    raw[0] = 1u;  // protocol v1
+    raw[1] = (uint8_t)((s->store.active_ch & 1u)
+        | (s->muted ? 0x02u : 0u)
+        | (s->store.config.bypass ? 0x04u : 0u)
+        | (s->store.config.eq_enabled ? 0x08u : 0u)
+        | (s->shared_pre ? 0x10u : 0u)
+        | (s->graph_ready ? 0x20u : 0u)
+        | (s->in_menu ? 0x40u : 0u));
+    raw[2] = s->store.cab;
+    raw[3] = encode_bf_idx(s->block_frames);
+    raw[4] = s->in_level;
+    raw[5] = s->out_level;
+    raw[6] = s->cpu_pct > 127u ? 127u : s->cpu_pct;
+    raw[7] = 0u;
+
+    for (int c = 0; c < 2; ++c) {
+        uint8_t *p = &raw[8 + c * 8];
+        const ChannelParams &cp = s->store.ch[c];
+        p[0] = cp.amp;
+        put_u16_le(&p[1], (uint16_t)clampi(cp.gate_tenths, 0, 800));
+        p[3] = (uint8_t)clampi(cp.input_half + 48, 0, 72);
+        p[4] = cp.out_norm <= 100u ? cp.out_norm : 80u;
+        p[5] = (uint8_t)clampi((int)cp.color_pct + 100, 0, 200);
+        p[6] = cp.delay_pct <= 100u ? cp.delay_pct : 0u;
+        p[7] = 0u;
+    }
+
+    for (uint8_t i = 0u; i < kEqFieldCount; ++i) {
+        put_u16_le(&raw[24 + i * 2u], (uint16_t)(int16_t)s->store.config.eq[i]);
+    }
+    for (uint8_t i = 0u; i < kNumAmps; ++i) raw[44u + i] = s->store.slot_map.amp_slot[i];
+    for (uint8_t i = 0u; i < kNumCabs; ++i) raw[51u + i] = s->store.slot_map.cab_slot[i];
+
+    // Global settings (9 bytes at [54..62])
+    int32_t v = 0;
+    auto read_set = [&](uint32_t id, int32_t def_v) -> int32_t {
+        int32_t out = def_v;
+        if (P->setting_get && P->setting_get(id, &out) == RESONA_OK) return out;
+        return def_v;
+    };
+    raw[54] = (uint8_t)clampi(read_set(RESONA_SETTING_VOLUME, 100), 0, 100);
+    raw[55] = read_set(RESONA_SETTING_BYPASS, 0) ? 1u : 0u;
+    raw[56] = (uint8_t)clampi(read_set(RESONA_SETTING_INPUT_GAIN, 0) + 20, 0, 40);
+    raw[57] = read_set(RESONA_SETTING_LOOPBACK, 0) ? 1u : 0u;
+    raw[58] = (uint8_t)clampi(read_set(RESONA_SETTING_USB_VOLUME, 100), 0, 100);
+    raw[59] = read_set(RESONA_SETTING_BT_ENABLE, 1) ? 1u : 0u;
+    raw[60] = (uint8_t)clampi(read_set(RESONA_SETTING_BT_VOLUME, 100), 0, 100);
+    v = read_set(RESONA_SETTING_MIDI_CHANNEL, s->midi_channel);
+    raw[61] = (uint8_t)clampi(v, 0, 16);
+    raw[62] = encode_bf_idx(read_set(RESONA_SETTING_BLOCK_FRAMES, s->block_frames));
+
+    // Global 5-band EQ (7 bytes at [63..69])
+    uint32_t geq_en = 0u;
+    int8_t geq_bands[5] = {0, 0, 0, 0, 0};
+    int8_t geq_lvl = 0;
+    if (P->global_eq_get) {
+        P->global_eq_get(&geq_en, geq_bands, &geq_lvl);
+    }
+    raw[63] = geq_en ? 1u : 0u;
+    for (int i = 0; i < 5; ++i) raw[64 + i] = (uint8_t)clampi((int)geq_bands[i] + 30, 0, 60);
+    raw[69] = (uint8_t)clampi((int)geq_lvl + 24, 0, 48);
+
+    uint8_t msg[96];
+    msg[0] = 0xF0u;
+    msg[1] = 0x7Du;
+    msg[2] = 0x4Cu;  // 'L'
+    msg[3] = 0x41u;  // 'A'
+    msg[4] = 0x11u;  // STATE_SNAPSHOT
+    const size_t packed = pack7_encode(raw, sizeof(raw), &msg[5]);
+    msg[5u + packed] = 0xF7u;
+    P->midi_send(port, msg, (uint32_t)(6u + packed));
+    s->midi_state_dirty = false;
+    s->last_midi_push_ms = s->now_ms;
+}
+
 static void toggle_eq(AppState *s)
 {
     const bool enable = !s->store.config.eq_enabled;
     if (s->config_post && g_fx.param(s->h_post, kPostEqEnable, enable ? 1.0f : 0.0f) == RESONA_OK) {
         s->store.config.eq_enabled = enable;
-        s->dirty = true;
+        mark_dirty(s);
     }
 }
 
@@ -472,7 +724,11 @@ static void push_post_params(AppState *s)
 {
     if (!s->h_post) return;
     push_post_channel_params(s);
-    const float cab_mode = (s->store.cab >= kCabOff) ? 0.0f : (s->store.cab == 2u ? 2.0f : 1.0f);
+    float cab_mode = 0.0f;
+    if (s->store.cab < kCabOff) {
+        const char *cname = s->cab_display_name[s->store.cab];
+        cab_mode = str_contains_ci(cname, "vintage") ? 2.0f : 1.0f;
+    }
     g_fx.param(s->h_post, 3u, cab_mode);
     push_post_mute(s);
 }
@@ -583,7 +839,7 @@ static int commit_routes(AppState *s, bool wire_amp = true, bool keep_cab = fals
     }
     if (wire_amp) {
         if (share_pre) {
-            set_pre_channel(s->h_pre[0], s->store.ch[act]);
+            set_pre_channel(s, s->h_pre[0], s->store.ch[act]);
             const int rc = g_fx.param(s->h_pre[0], kPreActiveParam, 1.0f);
             if (rc != RESONA_OK) return s->last_graph_err = rc;
         }
@@ -754,7 +1010,7 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
     if (s->h_post && s->channel_switch != ChannelSwitch::NamOverlap) prepare_standby_nam(s);
     if (!share_pre) {
         for (uint8_t ch = 0u; ch < 2u; ++ch) {
-            set_pre_channel(s->h_pre[ch], s->store.ch[ch]);
+            set_pre_channel(s, s->h_pre[ch], s->store.ch[ch]);
             push_pre_active(s, ch);
         }
     }
@@ -1489,14 +1745,24 @@ static void draw_main(AppState *s)
                    foc_amp ? rgb565(28, 35, 48) : rgb565(22, 27, 37),
                    foc_amp ? accent : rgb565(52, 62, 78), foc_amp ? 2 : 1);
     draw_text10(ui, s, 26, 32, foc_amp ? accent : rgb565(128, 140, 160), "AMP");
-    draw_text13(ui, s, 54, 30, rgb565(240, 245, 252), amp_info.name);
+    const char *amp_nm = s->amp_display_name[cp.amp < kNumAmps ? cp.amp : 5u];
+    if (text13_w(s, amp_nm) <= 100) {
+        draw_text13(ui, s, 54, 30, rgb565(240, 245, 252), amp_nm);
+    } else {
+        draw_text10(ui, s, 54, 32, rgb565(240, 245, 252), amp_nm);
+    }
 
     draw_box_frame(ui, 164, 26, 136, 25,
                    foc_cab ? rgb565(28, 35, 48) : rgb565(22, 27, 37),
                    foc_cab ? accent : rgb565(52, 62, 78), foc_cab ? 2 : 1);
     draw_text10(ui, s, 170, 32, foc_cab ? accent : rgb565(128, 140, 160), "CAB");
-    draw_text13(ui, s, 204, 30, s->store.cab == kCabOff ? rgb565(255, 160, 60) : rgb565(240, 245, 252),
-                kCabNames[s->store.cab <= kCabOff ? s->store.cab : 1u]);
+    const char *cab_nm = (s->store.cab < kCabOff) ? s->cab_display_name[s->store.cab] : kCabNames[kCabOff];
+    const uint16_t cab_col = (s->store.cab == kCabOff) ? rgb565(255, 160, 60) : rgb565(240, 245, 252);
+    if (text13_w(s, cab_nm) <= 92) {
+        draw_text13(ui, s, 204, 30, cab_col, cab_nm);
+    } else {
+        draw_text10(ui, s, 204, 32, cab_col, cab_nm);
+    }
 
     // 5. Five knobs in a row: GATE, INPUT, OUTPUT, COLOR, DELAY
     char v_gate[16], v_in[16], v_out[16], v_col[16], v_dly[16];
@@ -1711,11 +1977,18 @@ static int init(void *state, const resona_platform *platform)
     s->font10_ok = resona_font_valid(&kFontChakra10) != 0;
 
     constexpr uint32_t config_offset = offsetof(PersistentStore, config);
+    constexpr uint32_t slot_offset = offsetof(PersistentStore, slot_map);
     if (!P->app_store_read || P->app_store_read(0u, &s->store, config_offset) != RESONA_OK) {
         set_defaults(s->store);
         s->store.config = {};
-    } else if (P->app_store_read(config_offset, &s->store.config, sizeof(s->store.config)) != RESONA_OK) {
-        s->store.config = {};
+        s->store.slot_map = {};
+    } else {
+        if (P->app_store_read(config_offset, &s->store.config, sizeof(s->store.config)) != RESONA_OK) {
+            s->store.config = {};
+        }
+        if (P->app_store_read(slot_offset, &s->store.slot_map, sizeof(s->store.slot_map)) != RESONA_OK) {
+            s->store.slot_map = {};
+        }
     }
     validate_store(s->store);
 
@@ -1724,10 +1997,17 @@ static int init(void *state, const resona_platform *platform)
     s->menu_row = 0u;
     s->muted = false;
     s->block_frames = 64;
+    s->midi_channel = 0;
+    s->midi_sync_active = false;
+    s->midi_state_dirty = false;
     if (P->setting_get) {
         int32_t bf = 64;
         if (P->setting_get(RESONA_SETTING_BLOCK_FRAMES, &bf) == 0 && (bf == 64 || bf == 128 || bf == 256)) {
             s->block_frames = bf;
+        }
+        int32_t mc = 0;
+        if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &mc) == 0 && mc >= 0 && mc <= 16) {
+            s->midi_channel = mc;
         }
     }
 
@@ -1753,6 +2033,330 @@ static int init(void *state, const resona_platform *platform)
     s->dirty = true;
     P->log("LiteAmp Box: ready");
     return 0;
+}
+
+static void push_eq_value(AppState *s, uint8_t field, int value)
+{
+    const EqField &spec = kEqFields[field];
+    const int clamped = clampi(value, spec.min, spec.max);
+    if (s->config_post) {
+        if (push_eq_field(s, field, clamped) != RESONA_OK) return;
+    }
+    s->store.config.eq[field] = (int16_t)clamped;
+    mark_dirty(s);
+}
+
+static void apply_channel_param(AppState *s, uint8_t ch, uint8_t param_idx, int value)
+{
+    ch &= 1u;
+    ChannelParams &cp = s->store.ch[ch];
+    switch (param_idx) {
+    case 0u: {  // Amp 0..6
+        const uint8_t next = (uint8_t)clampi(value, 0, (int)kNumAmps - 1);
+        cp.amp = next;
+        if (ch == (s->store.active_ch & 1u)) {
+            rebuild_audio_engine(s, false);
+            update_physical_led(s);
+        }
+        break;
+    }
+    case 1u:  // Gate tenths 0..800
+        cp.gate_tenths = (int16_t)clampi(value, 0, 800);
+        push_pre_params(s, ch);
+        break;
+    case 2u:  // Input half-dB -48..24
+        cp.input_half = (int16_t)clampi(value, -48, 24);
+        push_pre_params(s, ch);
+        break;
+    case 3u:  // Out norm 0..100
+        cp.out_norm = (uint8_t)clampi(value, 0, 100);
+        if (ch == (s->store.active_ch & 1u)) push_post_channel_params(s);
+        break;
+    case 4u:  // Color pct -100..100
+        cp.color_pct = (int8_t)clampi(value, -100, 100);
+        if (ch == (s->store.active_ch & 1u)) push_post_channel_params(s);
+        break;
+    case 5u:  // Delay pct 0..100
+        cp.delay_pct = (uint8_t)clampi(value, 0, 100);
+        if (ch == (s->store.active_ch & 1u)) push_post_channel_params(s);
+        break;
+    default:
+        return;
+    }
+    mark_dirty(s);
+}
+
+static void apply_global_setting(AppState *s, uint32_t setting_id, int32_t value)
+{
+    if (!P || !P->setting_set) return;
+    int32_t v = value;
+    switch (setting_id) {
+    case RESONA_SETTING_VOLUME:
+    case RESONA_SETTING_USB_VOLUME:
+    case RESONA_SETTING_BT_VOLUME:
+        v = clampi(value, 0, 100);
+        break;
+    case RESONA_SETTING_BYPASS:
+    case RESONA_SETTING_LOOPBACK:
+    case RESONA_SETTING_BT_ENABLE:
+        v = value ? 1 : 0;
+        break;
+    case RESONA_SETTING_INPUT_GAIN:
+        v = clampi(value, -20, 20);
+        break;
+    case RESONA_SETTING_MIDI_CHANNEL:
+        v = (value >= 0 && value <= 16) ? value : 0;
+        break;
+    case RESONA_SETTING_BLOCK_FRAMES:
+        v = (value <= 64) ? 64 : (value <= 128 ? 128 : 256);
+        break;
+    default:
+        return;
+    }
+    if (P->setting_set(setting_id, v) == RESONA_OK) {
+        if (setting_id == RESONA_SETTING_MIDI_CHANNEL) s->midi_channel = v;
+        if (setting_id == RESONA_SETTING_BLOCK_FRAMES) s->block_frames = v;
+        mark_dirty(s);
+    }
+}
+
+static void apply_ch_cc(AppState *s, uint8_t ch, uint8_t sub_idx, uint8_t val)
+{
+    int mapped = 0;
+    switch (sub_idx) {
+    case 0u:
+        mapped = (val < kNumAmps) ? (int)val : (int)kNumAmps - 1;
+        break;
+    case 1u:
+        mapped = (val == 0u) ? 0 : (((int)val * 800 + 63) / 127);
+        break;
+    case 2u:
+        mapped = (val == 85u) ? 0 : (((int)val * 72 + 63) / 127 - 48);
+        break;
+    case 3u:
+        mapped = (val == 102u) ? 80 : (((int)val * 100 + 63) / 127);
+        break;
+    case 4u:
+        mapped = (val == 64u) ? 0 : (((int)val * 200 + 63) / 127 - 100);
+        break;
+    case 5u:
+        mapped = ((int)val * 100 + 63) / 127;
+        break;
+    default:
+        return;
+    }
+    apply_channel_param(s, ch, sub_idx, mapped);
+}
+
+static void apply_eq_cc(AppState *s, uint8_t field, uint8_t val)
+{
+    if (field >= kEqFieldCount) return;
+    const EqField &spec = kEqFields[field];
+    int mapped = spec.def;
+    if (spec.unit == EqField::Hz) {
+        const float ratio = (float)spec.max / (float)spec.min;
+        const float hz = (float)spec.min * resona_powf(ratio, (float)val / 127.0f);
+        mapped = (int)(hz + 0.5f);
+    } else if (spec.unit == EqField::Db) {
+        mapped = (val == 64u) ? 0 : (((int)val * 48 + 63) / 127 - 24);
+    } else {
+        mapped = 3 + ((int)val * 77 + 63) / 127;
+    }
+    push_eq_value(s, field, mapped);
+}
+
+static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
+{
+    // LiteAmp カスタム SysEx: F0 7D 4C 41 <cmd> [payload...] F7
+    if (len < 6u || data[0] != 0xF0u || data[len - 1u] != 0xF7u) return;
+    if (data[1] != 0x7Du || data[2] != 0x4Cu || data[3] != 0x41u) return;
+
+    const uint8_t cmd = data[4];
+    const uint8_t *pl = &data[5];
+    const uint32_t plen = len - 6u;
+
+    s->midi_sync_active = true;
+    s->last_midi_port = port;
+
+    switch (cmd) {
+    case 0x01u:  // GET_STATE
+        send_state_sysex(s, port);
+        break;
+
+    case 0x02u: {  // SET_SLOT_MAP: [kind(0=Amp,1=Cab), idx, slot(0..29)]
+        if (plen < 3u) break;
+        const uint8_t kind = pl[0];
+        const uint8_t idx = pl[1];
+        const uint8_t slot = pl[2];
+        if (slot < kMaxModelSlots) {
+            if (kind == 0u && idx < kNumAmps) {
+                s->store.slot_map.amp_slot[idx] = slot;
+                scan_assets(s);
+                rebuild_audio_engine(s, true);
+                update_physical_led(s);
+                mark_dirty(s);
+            } else if (kind == 1u && idx < kNumCabs) {
+                s->store.slot_map.cab_slot[idx] = slot;
+                scan_assets(s);
+                rebuild_audio_engine(s, true);
+                mark_dirty(s);
+            }
+        }
+        send_state_sysex(s, port);
+        break;
+    }
+
+    case 0x03u: {  // SET_EXACT_PARAM: [target_id, lo7, hi7] (14-bit signed value)
+        if (plen < 3u) break;
+        const uint8_t id = pl[0];
+        const uint16_t raw14 = (uint16_t)(pl[1] & 0x7Fu) | (uint16_t)((pl[2] & 0x7Fu) << 7);
+        const int16_t val = (raw14 & 0x2000u) ? (int16_t)(raw14 | 0xC000u) : (int16_t)raw14;
+        if (id < 6u) {
+            apply_channel_param(s, 0u, id, val);
+        } else if (id < 12u) {
+            apply_channel_param(s, 1u, (uint8_t)(id - 6u), val);
+        } else if (id == 12u) {
+            s->store.cab = (uint8_t)clampi(val, 0, (int)kCabOff);
+            rebuild_audio_engine(s, false);
+            mark_dirty(s);
+        } else if (id == 13u) {
+            if (!matching(s)) switch_channel(s, val ? 1u : 0u);
+        } else if (id == 14u) {
+            if ((val != 0) != s->muted) toggle_mute(s);
+        } else if (id == 15u) {
+            set_config_audio(s, s->in_menu, val != 0);
+        } else if (id == 16u) {
+            if ((val != 0) != (s->store.config.eq_enabled != 0)) toggle_eq(s);
+        } else if (id >= 17u && id < 17u + kEqFieldCount) {
+            push_eq_value(s, (uint8_t)(id - 17u), val);
+        } else if (id >= 27u && id <= 35u) {
+            apply_global_setting(s, (uint32_t)(id - 27u + 1u), (int32_t)val);
+        }
+        break;
+    }
+
+    case 0x04u: {  // SET_GLOBAL_EQ: pack7([enabled, b0..b4(+30), level(+24), persist])
+        uint8_t raw[8];
+        if (plen < 8u || !P->global_eq_set) break;
+        const size_t n = unpack7_decode(pl, plen, raw, sizeof(raw));
+        if (n < 8u) break;
+        const uint32_t en = raw[0] ? 1u : 0u;
+        int8_t bands[5];
+        for (int i = 0; i < 5; ++i) bands[i] = (int8_t)clampi((int)raw[1 + i] - 30, -30, 30);
+        const int8_t lvl = (int8_t)clampi((int)raw[6] - 24, -24, 24);
+        const uint32_t persist = raw[7] ? 1u : 0u;
+        if (resona_global_eq_valid(en, bands, lvl, persist)) {
+            P->global_eq_set(en, bands, lvl, persist);
+            mark_dirty(s);
+        }
+        send_state_sysex(s, port);
+        break;
+    }
+
+    case 0x05u:  // RESCAN_MODELS
+        scan_assets(s);
+        rebuild_audio_engine(s, true);
+        update_physical_led(s);
+        mark_dirty(s);
+        send_state_sysex(s, port);
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void handle_midi_event(AppState *s, const resona_app_event *ev)
+{
+    const uint8_t *data = ev->u.midi.data;
+    const uint32_t len = ev->u.midi.len;
+    const uint32_t port = ev->u.midi.port;
+    if (!data || len == 0u) return;
+
+    if (data[0] == 0xF0u) {
+        handle_sysex(s, port, data, len);
+        return;
+    }
+    if (len < 2u) return;
+
+    // システム設定の MIDI チャンネルでフィルタ（0 = OMNI）
+    if (s->midi_channel >= 1 && s->midi_channel <= 16) {
+        const uint8_t msg_ch = (uint8_t)(data[0] & 0x0Fu);
+        if (msg_ch != (uint8_t)(s->midi_channel - 1)) return;
+    }
+
+    const uint8_t status = data[0] & 0xF0u;
+    const uint8_t d1 = data[1];
+    const uint8_t d2 = len >= 3u ? data[2] : 0u;
+
+    if (status == 0xC0u) {
+        if (d1 <= 1u) {
+            if (!matching(s)) switch_channel(s, d1);
+        } else if (d1 >= 2u && d1 <= 8u) {
+            apply_channel_param(s, s->store.active_ch, 0u, (int)(d1 - 2u));
+        }
+        return;
+    }
+    if (status != 0xB0u || len < 3u) return;
+
+    if (d1 == 10u || d1 == 64u || d1 == 80u) {
+        if (!matching(s)) switch_channel(s, d2 >= 64u ? 1u : 0u);
+    } else if (d1 == 11u) {
+        s->store.cab = (d2 <= kCabOff) ? d2 : kCabOff;
+        rebuild_audio_engine(s, false);
+        mark_dirty(s);
+    } else if (d1 == 12u) {
+        if ((d2 >= 64u) != s->muted) toggle_mute(s);
+    } else if (d1 == 13u) {
+        set_config_audio(s, s->in_menu, d2 >= 64u);
+    } else if (d1 == 14u && d2 >= 64u) {
+        save_store(s);
+        set_toast(s, "SAVED CH A + B");
+    } else if (d1 == 15u) {
+        const uint8_t src = (d2 < 64u) ? 0u : 1u;
+        s->store.ch[src ^ 1u] = s->store.ch[src];
+        rebuild_audio_engine(s, false);
+        mark_dirty(s);
+        set_toast(s, src == 0u ? "COPIED A -> B" : "COPIED B -> A");
+    } else if (d1 == 16u) {
+        if (d2 == 0u && matching(s)) {
+            stop_match(s, false);
+        } else if (d2 == 1u && !matching(s) && s->config_post) {
+            if (send_match(s, MatchCommand::Clear) == RESONA_OK) {
+                s->match_phase = MatchPhase::Ready;
+                mark_dirty(s);
+            }
+        } else if (d2 >= 64u && !matching(s)) {
+            start_match(s);
+        }
+    } else if (d1 >= 20u && d1 <= 25u) {
+        apply_ch_cc(s, s->store.active_ch, (uint8_t)(d1 - 20u), d2);
+    } else if (d1 >= 30u && d1 <= 35u) {
+        apply_ch_cc(s, 0u, (uint8_t)(d1 - 30u), d2);
+    } else if (d1 >= 40u && d1 <= 45u) {
+        apply_ch_cc(s, 1u, (uint8_t)(d1 - 40u), d2);
+    } else if (d1 == 50u) {
+        if ((d2 >= 64u) != (s->store.config.eq_enabled != 0)) toggle_eq(s);
+    } else if (d1 >= 51u && d1 <= 60u) {
+        apply_eq_cc(s, (uint8_t)(d1 - 51u), d2);
+    } else if (d1 == 81u && d2 >= 64u) {
+        toggle_mute(s);
+    } else if (d1 >= 90u && d1 <= 98u) {
+        const uint32_t sid = (uint32_t)(d1 - 90u + 1u);
+        int32_t sv = d2;
+        if (sid == RESONA_SETTING_BYPASS || sid == RESONA_SETTING_LOOPBACK || sid == RESONA_SETTING_BT_ENABLE) {
+            sv = d2 >= 64u ? 1 : 0;
+        } else if (sid == RESONA_SETTING_INPUT_GAIN) {
+            sv = (d2 == 64u) ? 0 : (((int)d2 * 40 + 63) / 127 - 20);
+        } else if (sid == RESONA_SETTING_BLOCK_FRAMES) {
+            sv = (d2 == 0u) ? 64 : (d2 == 1u ? 128 : 256);
+        }
+        apply_global_setting(s, sid, sv);
+    } else if (d1 == 102u) {
+        s->midi_sync_active = true;
+        s->last_midi_port = port;
+        send_state_sysex(s, port);
+    }
 }
 
 static void event(void *state, const resona_app_event *ev)
@@ -1786,6 +2390,7 @@ static void event(void *state, const resona_app_event *ev)
                 s->dirty = true;
             } else if (in.kind == RESONA_EVENT_CLICK) {
                 reset_focused_control(s);
+                s->midi_state_dirty = true;
             } else if (in.kind == RESONA_EVENT_DOUBLE) {
                 save_store(s);
                 set_toast(s, "SAVED CH A + B");
@@ -1793,45 +2398,35 @@ static void event(void *state, const resona_app_event *ev)
         } else if (in.input == RESONA_INPUT_CUSTOMIZE) {
             if (in.kind == RESONA_EVENT_TURN) {
                 adjust_focused_control(s, in.value);
+                s->midi_state_dirty = true;
             } else if (in.kind == RESONA_EVENT_CLICK) {
                 const uint8_t requested = s->channel_switch == ChannelSwitch::FadeOut ? s->pending_ch : s->store.active_ch;
                 switch_channel(s, requested ^ 1u);
+                s->midi_state_dirty = true;
             }
         }
         break;
     }
 
-    case RESONA_APP_EV_MIDI: {
-        if (ev->u.midi.len >= 2u) {
-            const uint8_t status = ev->u.midi.data[0] & 0xF0u;
-            const uint8_t d1 = ev->u.midi.data[1];
-            const uint8_t d2 = ev->u.midi.len >= 3u ? ev->u.midi.data[2] : 0u;
-            if (status == 0xC0u) {
-                // Program Change 0 -> CH A, 1 -> CH B
-                if (d1 <= 1u && !matching(s)) switch_channel(s, d1);
-            } else if (status == 0xB0u && ev->u.midi.len >= 3u) {
-                // CC #80 or #64: A/B channel switch; CC #81: Mute
-                if (d1 == 80u || d1 == 64u) {
-                    if (!matching(s)) switch_channel(s, d2 >= 64u ? 1u : 0u);
-                } else if (d1 == 81u && d2 >= 64u) {
-                    toggle_mute(s);
-                }
-            }
-        }
+    case RESONA_APP_EV_MIDI:
+        handle_midi_event(s, ev);
         break;
-    }
 
     case RESONA_APP_EV_CHANGED: {
         if (ev->u.changed.what == RESONA_CHANGED_MODELS) {
             scan_assets(s);
             rebuild_audio_engine(s, true);
-            s->dirty = true;
+            mark_dirty(s);
         } else if (ev->u.changed.what == RESONA_CHANGED_GLOBAL && P->setting_get) {
             int32_t bf = s->block_frames;
             if (P->setting_get(RESONA_SETTING_BLOCK_FRAMES, &bf) == 0) {
                 s->block_frames = bf;
-                s->dirty = true;
             }
+            int32_t mc = s->midi_channel;
+            if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &mc) == 0 && mc >= 0 && mc <= 16) {
+                s->midi_channel = mc;
+            }
+            mark_dirty(s);
         }
         break;
     }
@@ -1840,6 +2435,7 @@ static void event(void *state, const resona_app_event *ev)
         if (ev->u.timer.id == kTimerChannelSwitch && s->channel_switch != ChannelSwitch::Idle &&
             (!P->millis || static_cast<int32_t>(P->millis() - s->switch_due) >= 0)) {
             finish_channel_switch(s);
+            s->midi_state_dirty = true;
         }
         if (ev->u.timer.id == kTimerPoll && s->graph_begun && !s->h_post && g_post_retry < 40u) {
             // Post が生成できなかった場合は再試行（起動直後のメモリ確保競合対策）
@@ -1857,6 +2453,10 @@ static void event(void *state, const resona_app_event *ev)
                     s->clip_until_ms = s->now_ms + 1200u;
                 }
                 s->dirty = true;
+            }
+            if (s->midi_sync_active && s->midi_state_dirty &&
+                (uint32_t)(s->now_ms - s->last_midi_push_ms) >= 100u) {
+                send_state_sysex(s, s->last_midi_port);
             }
             // Fall back to one routed Pre if the shared-NAM graph reports a fault.
             if (s->graph_ready && !s->shared_pre && !s->fallback_triggered && !s->h_fader[0] &&
@@ -1900,7 +2500,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "0.9.0",
+    "org.nslab.liteamp-box", "LiteAmp", "0.9.1",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

@@ -15,6 +15,11 @@ function Invoke-Lab([string[]]$Arguments) {
 }
 
 function Request-Json($Fields) { $Fields | ConvertTo-Json -Depth 12 -Compress }
+function Cli-Json($Fields) {
+    $j = Request-Json $Fields
+    if ($PSVersionTable.PSVersion.Major -lt 7) { return $j.Replace('"', '\"') }
+    return $j
+}
 
 function Get-PackCrc32($Path) {
     [uint32]$crc = 0xffffffffL
@@ -35,7 +40,7 @@ function Stage-LiteAmpPack($Preset, $Path, $Run, $Record) {
     $saved = Get-Content -LiteralPath (Join-Path $Run 'presets-before.json') -Raw | ConvertFrom-Json
     $source = $saved.presets[$Preset - 1].effects[0].source
     if ($status.bank_crc32 -ne $bank.bank_crc32 -or $source.kind -ne 'rpk' -or $source.crc32 -ne $crc) {
-        $staged = Invoke-Lab @('presets','edit','--request',(Request-Json @{preset = $Preset; expected_crc32 = $status.bank_crc32;
+        $staged = Invoke-Lab @('presets','edit','--request',(Cli-Json @{preset = $Preset; expected_crc32 = $status.bank_crc32;
             edit = 'effect'; effect = 0; path = $Path.Replace('\','/')})) | ConvertFrom-Json
         $staged | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 (Join-Path $Run $Record)
         $source = $staged.snapshot.effects[0].source
@@ -63,7 +68,7 @@ function Wait-DevicePackage($Unit, $Crc32) {
 }
 
 function Save-Presets($Path) {
-    Invoke-Lab @('presets','backup','--request',(Request-Json @{path = $Path.Replace('\','/')}))
+    Invoke-Lab @('presets','backup','--request',(Cli-Json @{path = $Path.Replace('\','/')}))
 }
 
 function Get-NamState {

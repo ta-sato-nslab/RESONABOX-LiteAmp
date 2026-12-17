@@ -27,8 +27,43 @@ std::vector<resona_effect_handle> destroyed;
 std::map<resona_effect_handle, uint32_t> live_nams;
 std::map<resona_effect_handle, bool> running;
 bool allow_second_nam = false;
+std::vector<std::vector<uint8_t>> sent_midi;
+std::vector<uint32_t> sent_midi_ports;
+std::map<uint32_t, int32_t> mock_settings;
+uint32_t mock_geq_en = 0u;
+int8_t mock_geq_bands[5] = {0, 0, 0, 0, 0};
+int8_t mock_geq_level = 0;
+bool use_model_catalog = false;
+
 uint32_t graph_ticks = 400, effect_ticks = 100;
 
+int mock_setting_get(uint32_t id, int32_t *out) {
+    auto it = mock_settings.find(id);
+    if (it == mock_settings.end()) return RESONA_ERR_ARG;
+    *out = it->second;
+    return RESONA_OK;
+}
+int mock_setting_set(uint32_t id, int32_t val) {
+    mock_settings[id] = val;
+    return RESONA_OK;
+}
+int mock_geq_set(uint32_t en, const int8_t bands[5], int8_t lvl, uint32_t) {
+    mock_geq_en = en;
+    std::memcpy(mock_geq_bands, bands, 5);
+    mock_geq_level = lvl;
+    return RESONA_OK;
+}
+int mock_geq_get(uint32_t *en, int8_t bands[5], int8_t *lvl) {
+    *en = mock_geq_en;
+    std::memcpy(bands, mock_geq_bands, 5);
+    *lvl = mock_geq_level;
+    return RESONA_OK;
+}
+int mock_midi_send(uint32_t port, const uint8_t *data, uint32_t len) {
+    sent_midi_ports.push_back(port);
+    sent_midi.emplace_back(data, data + len);
+    return RESONA_OK;
+}
 int read_store(uint32_t off, void *dst, uint32_t len) {
     assert(off + len <= sizeof(storage));
     if (off + len > stored_bytes) return RESONA_ERR_STORAGE;
@@ -43,13 +78,32 @@ int write_store(uint32_t off, const void *src, uint32_t len) {
     if (off + len > stored_bytes) stored_bytes = off + len;
     return RESONA_OK;
 }
-int entry_count() { return 1; }
+int entry_count() { return use_model_catalog ? 5 : 1; }
 int entry_info(uint32_t i, resona_entry_info *out) {
-    assert(i == 0);
     *out = {};
-    out->kind = RESONA_ENTRY_PACK;
-    out->id = (RESONA_ENTRY_PACK << 8) | 1;
-    std::strcpy(out->name, "Unused fixture");
+    if (!use_model_catalog) {
+        assert(i == 0);
+        out->kind = RESONA_ENTRY_PACK;
+        out->id = (RESONA_ENTRY_PACK << 8) | 1;
+        std::strcpy(out->name, "Unused fixture");
+        return RESONA_OK;
+    }
+    if (i == 0) {
+        out->kind = RESONA_ENTRY_PACK; out->id = (RESONA_ENTRY_PACK << 8) | 1;
+        std::strcpy(out->name, "Unused fixture");
+    } else if (i == 1) {
+        out->kind = RESONA_ENTRY_NAM; out->id = (RESONA_ENTRY_NAM << 8) | 10u;
+        std::strcpy(out->name, "CustomBassAmp");
+    } else if (i == 2) {
+        out->kind = RESONA_ENTRY_NAM; out->id = (RESONA_ENTRY_NAM << 8) | 28u;
+        std::strcpy(out->name, "SonicDrive");
+    } else if (i == 3) {
+        out->kind = RESONA_ENTRY_IR; out->id = (RESONA_ENTRY_IR << 8) | 5u;
+        std::strcpy(out->name, "MyVintage412");
+    } else if (i == 4) {
+        out->kind = RESONA_ENTRY_IR; out->id = (RESONA_ENTRY_IR << 8) | 28u;
+        std::strcpy(out->name, "Straight");
+    }
     return RESONA_OK;
 }
 int begin_graph() { ++graph_begins; return RESONA_OK; }
@@ -155,7 +209,23 @@ resona_platform platform() {
     p.program_effect_screen_draw = draw_program;
     p.screen_begin = begin_screen;
     p.meters = meters;
+    p.setting_get = mock_setting_get;
+    p.setting_set = mock_setting_set;
+    p.global_eq_set = mock_geq_set;
+    p.global_eq_get = mock_geq_get;
+    p.midi_send = mock_midi_send;
     return p;
+}
+void send_midi_ev(AppState &s, std::initializer_list<uint8_t> bytes, uint32_t port = RESONA_MIDI_BLE) {
+    uint8_t buf[256]{};
+    uint32_t n = 0;
+    for (uint8_t b : bytes) if (n < sizeof(buf)) buf[n++] = b;
+    resona_app_event ev{};
+    ev.kind = RESONA_APP_EV_MIDI;
+    ev.u.midi.port = port;
+    ev.u.midi.data = buf;
+    ev.u.midi.len = n;
+    event(&s, &ev);
 }
 void customize(AppState &s, uint32_t kind, int value = 0) {
     resona_app_event ev{};
@@ -571,6 +641,121 @@ int main() {
         assert(init(&restored, &p) == 0);
         assert(restored.store.ch[1].input_half == -27 && restored.store.config.eq[0] == 200);
         assert(restored.store.config.bypass);
+    }
+    {
+        // MIDI 全面 CC/PC 制御・チャンネルフィルタ・SysEx 状態同期・動的スロット割当のテスト
+        use_model_catalog = true;
+        mock_settings.clear();
+        mock_settings[RESONA_SETTING_VOLUME] = 85;
+        mock_settings[RESONA_SETTING_MIDI_CHANNEL] = 0;
+        mock_settings[RESONA_SETTING_BLOCK_FRAMES] = 128;
+        mock_geq_en = 1u;
+        mock_geq_bands[0] = 4; mock_geq_bands[1] = -2; mock_geq_bands[2] = 0;
+        mock_geq_bands[3] = 3; mock_geq_bands[4] = -5;
+        mock_geq_level = 2;
+        sent_midi.clear();
+        sent_midi_ports.clear();
+
+        AppState s{};
+        setup(s, p, true);
+        s.config_post = true;
+
+        // 1. CC で CH A / B・Active CH・Cab・4-Band EQ・Global Setting を操作
+        send_midi_ev(s, {0xB0, 30, 2});    // CH A amp = 2 (JetDrive)
+        send_midi_ev(s, {0xB0, 31, 64});   // CH A gate (~403 tenths)
+        send_midi_ev(s, {0xB0, 32, 85});   // CH A input = 0 half-dB (0.0 dB)
+        send_midi_ev(s, {0xB0, 33, 102});  // CH A output = 80 norm (0.0 dB)
+        send_midi_ev(s, {0xB0, 34, 64});   // CH A color = 0%
+        send_midi_ev(s, {0xB0, 35, 127});  // CH A delay = 100%
+        assert(s.store.ch[0].amp == 2 && s.store.ch[0].gate_tenths > 390 && s.store.ch[0].gate_tenths < 420);
+        assert(s.store.ch[0].input_half == 0 && s.store.ch[0].out_norm == 80);
+        assert(s.store.ch[0].color_pct == 0 && s.store.ch[0].delay_pct == 100);
+
+        send_midi_ev(s, {0xB0, 44, 0});    // CH B color = -100%
+        assert(s.store.ch[1].color_pct == -100);
+        send_midi_ev(s, {0xB0, 10, 127});  // Active CH -> B
+        frame(&s, 32);
+        assert(s.store.active_ch == 1);
+        send_midi_ev(s, {0xB0, 11, 3});    // Shared Cab -> OFF
+        assert(s.store.cab == kCabOff);
+
+        // 4-Band EQ CC #50..#60
+        send_midi_ev(s, {0xB0, 50, 127});  // EQ ON
+        send_midi_ev(s, {0xB0, 52, 96});   // Low Gain (+)
+        assert(s.store.config.eq_enabled == 1 && s.store.config.eq[1] > 0);
+
+        // Copy Tone B -> A (CC #15 >= 64)
+        send_midi_ev(s, {0xB0, 15, 127});
+        assert(s.store.ch[0].color_pct == -100);
+
+        // Mute / Save / Global Settings CC
+        send_midi_ev(s, {0xB0, 12, 127});
+        assert(s.muted);
+        send_midi_ev(s, {0xB0, 12, 0});
+        assert(!s.muted);
+        send_midi_ev(s, {0xB0, 90, 77});   // Master volume = 77
+        assert(mock_settings[RESONA_SETTING_VOLUME] == 77);
+
+        // 2. MIDI チャンネルフィルタ（CH 3 に設定）
+        send_midi_ev(s, {0xB0, 97, 3});    // MIDI CH = 3
+        assert(s.midi_channel == 3);
+        const auto prev_delay = s.store.ch[1].delay_pct;
+        send_midi_ev(s, {0xB0, 45, 10});   // MIDI ch 1 -> 無視されるべき
+        assert(s.store.ch[1].delay_pct == prev_delay);
+        send_midi_ev(s, {0xB2, 45, 10});   // MIDI ch 3 (status 0xB2) -> 受理
+        assert(s.store.ch[1].delay_pct != prev_delay);
+        send_midi_ev(s, {0xB2, 97, 0});    // OMNI に戻す
+        assert(s.midi_channel == 0);
+
+        // 3. カスタム SysEx: GET_STATE (0x01) と 7-bit デコード検証
+        sent_midi.clear();
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7}, RESONA_MIDI_BLE);
+        assert(sent_midi.size() == 1 && sent_midi_ports[0] == RESONA_MIDI_BLE);
+        const auto &rsp = sent_midi[0];
+        assert(rsp.size() > 10 && rsp[0] == 0xF0 && rsp[1] == 0x7D && rsp[2] == 0x4C && rsp[3] == 0x41 && rsp[4] == 0x11 && rsp.back() == 0xF7);
+        uint8_t dec[80]{};
+        const size_t dec_len = unpack7_decode(&rsp[5], rsp.size() - 6, dec, sizeof(dec));
+        assert(dec_len == 70);
+        assert(dec[0] == 1 && dec[2] == kCabOff && dec[54] == 77);
+        assert(dec[63] == 1 && dec[64] == 34 && dec[69] == 26);
+
+        // 4. カスタム SysEx: SET_SLOT_MAP (0x02) -> Amp 枠 0 に CustomBassAmp(slot 10), Cab 枠 0 に MyVintage412(slot 5)
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x02, 0x00, 0x00, 10, 0xF7});
+        assert(std::strcmp(s.amp_display_name[0], "CustomBassAmp") == 0);
+        assert(s.nam_entry_ids[0] == 10u);
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x02, 0x01, 0x00, 5, 0xF7});
+        assert(std::strcmp(s.cab_display_name[0], "MyVintage412") == 0);
+        s.store.ch[0].amp = 0u;
+        s.store.cab = 0u;
+        push_pre_params(&s, 0u);
+        push_post_params(&s);
+        // "Bass" 含む NAM で Pre EQ バイパス (param 2 == 1.0f)、"Vintage" 含む Cab で -12dB 補正 (param 3 == 2.0f)
+        assert((values[{s.h_pre[0], 2}] == 1.0f));
+        assert((values[{s.h_post, 3}] == 2.0f));
+
+        // 5. カスタム SysEx: SET_EXACT_PARAM (0x03) -> ID 2 (CH A input = -27 half-dB)
+        const uint16_t raw_neg27 = static_cast<uint16_t>(static_cast<int16_t>(-27)) & 0x3FFFu;
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x03, 2,
+                         static_cast<uint8_t>(raw_neg27 & 0x7Fu),
+                         static_cast<uint8_t>((raw_neg27 >> 7) & 0x7Fu), 0xF7});
+        assert(s.store.ch[0].input_half == -27);
+
+        // 6. カスタム SysEx: SET_GLOBAL_EQ (0x04)
+        uint8_t geq_raw[8] = {0u, 35u, 25u, 30u, 32u, 28u, 27u, 1u};
+        uint8_t geq_p7[16]{};
+        const size_t geq_n = pack7_encode(geq_raw, sizeof(geq_raw), geq_p7);
+        std::vector<uint8_t> geq_msg = {0xF0, 0x7D, 0x4C, 0x41, 0x04};
+        geq_msg.insert(geq_msg.end(), geq_p7, geq_p7 + geq_n);
+        geq_msg.push_back(0xF7);
+        resona_app_event geq_ev{};
+        geq_ev.kind = RESONA_APP_EV_MIDI;
+        geq_ev.u.midi.port = RESONA_MIDI_USB;
+        geq_ev.u.midi.data = geq_msg.data();
+        geq_ev.u.midi.len = static_cast<uint32_t>(geq_msg.size());
+        event(&s, &geq_ev);
+        assert(mock_geq_en == 0u && mock_geq_bands[0] == 5 && mock_geq_bands[1] == -5 && mock_geq_level == 3);
+
+        use_model_catalog = false;
     }
     assert(reboots == 0);
 }
