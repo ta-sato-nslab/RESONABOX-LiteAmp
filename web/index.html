@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo">LITEAMP</div>
-        <div class="brand-sub">UTILITY v0.9.1 · RESONA BOX</div>
+        <div class="brand-sub">UTILITY v0.9.3 · RESONA BOX</div>
       </div>
 
       <div class="conn-controls">
@@ -54,6 +54,20 @@
 
     <!-- 1. TONE タブ -->
     <main id="tab-tone" class="tab-panel active">
+      <div class="preset-bar">
+        <span class="lbl">PRESETS (2CH + CAB / EQ共通)</span>
+        <select id="presetSelect" class="sel small preset-select" title="プリセットスロット (P01..P16)"></select>
+        <input id="presetNameInput" class="inp small preset-name" maxlength="12" placeholder="プリセット名 (ASCII 12文字)">
+        <div class="action-group">
+          <button id="btnPresetLoad" class="btn tiny primary">呼出</button>
+          <button id="btnPresetSave" class="btn tiny accent">保存</button>
+          <button id="btnPresetDelete" class="btn tiny danger">削除</button>
+          <button id="btnPresetExport" class="btn tiny ghost">JSON出力</button>
+          <button id="btnPresetImport" class="btn tiny ghost">JSON読込</button>
+          <input type="file" id="presetImportFile" accept=".json,application/json" class="hidden">
+        </div>
+      </div>
+
       <div class="ch-bar">
         <div class="ab-switch">
           <button id="btnSelectChA" class="ab-btn active">CH A</button>

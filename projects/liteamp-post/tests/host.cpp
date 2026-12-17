@@ -5,14 +5,18 @@ int main()
     State st = {};
     init(&st, nullptr);
     float input[480], output[480];
-    for (int i = 0; i < 480; ++i) input[i] = (i & 1) ? 0.2f : -0.2f;
+    // 1 kHz audio-band sine wave passes through flat after initial 10 Hz HPF settle.
+    for (int i = 0; i < 480; ++i) input[i] = 0.2f * resona_sinf(2.0f * RESONA_PI * 1000.0f * (float)i / 48000.0f);
     const float *inputs[] = {input};
     float *outputs[] = {output};
-    process(&st, inputs, outputs, 480);
+    for (int b = 0; b < 6; ++b) process(&st, inputs, outputs, 480);
+    double in_sq = 0.0, out_sq = 0.0;
     for (int i = 0; i < 480; ++i) {
         const float expected = input[i] * st.trim_gain;
-        if (resona_fabsf(output[i] - expected) > 1e-6f) return 4;
+        in_sq += (double)expected * expected;
+        out_sq += (double)output[i] * output[i];
     }
+    if (resona_fabsf((float)in_sq - (float)out_sq) > 5e-4f) return 4;
     // Exercise the second inbox bank through the public setter.
     set_param(&st, P_PEAK2_DB, 3);
     process(&st, inputs, outputs, 480);
@@ -28,14 +32,14 @@ int main()
     apply_param(st, P_MUTE, 1);
     reset(&st);
     apply_param(st, P_MATCH_COMMAND, 1);
-    for (int i = 0; i < 480; ++i) input[i] = 0.2f;
+    for (int i = 0; i < 480; ++i) input[i] = 0.2f * resona_sinf(2.0f * RESONA_PI * 1000.0f * (float)i / 48000.0f);
     for (int i = 0; i < 31; ++i) process(&st, inputs, outputs, 480);
     for (int i = 0; i < 480; ++i) if (output[i] != 0) return 7;
     if (st.match_samples[0] < 14400) return 8;
     apply_param(st, P_MATCH_COMMAND, 5);
     apply_param(st, P_MATCH_CHANNEL, 1);
     apply_param(st, P_MATCH_COMMAND, 2);
-    for (int i = 0; i < 480; ++i) input[i] = 0.1f;
+    for (int i = 0; i < 480; ++i) input[i] = 0.1f * resona_sinf(2.0f * RESONA_PI * 1000.0f * (float)i / 48000.0f);
     for (int i = 0; i < 31; ++i) process(&st, inputs, outputs, 480);
     apply_param(st, P_MATCH_COMMAND, 3);
     if (st.match_db[0] != 0 || st.match_db[1] < 5.9f || st.match_db[1] > 6.1f) return 2;
@@ -98,13 +102,29 @@ int main()
     for (int block = 0; block < 100; ++block) {
         for (int i = 0; i < 480; ++i) input[i] = 0;
         process(&reference, inputs, reference_outputs, 480);
-        if (block > 0 && block <= 80)
+        if (block > 12 && block <= 80)
             for (int i = 0; i < 480; ++i)
                 if (resona_fabsf(reference_output[i] - recorded[block][i]) > 1e-6f) return 11;
         if (block == 80) apply_param(reference, P_MUTE, 1);
         if (block > 90)
             for (int i = 0; i < 480; ++i)
                 if (resona_fabsf(reference_output[i]) > 1e-8f) return 10;
+    }
+
+    // Input protection: steady DC offset (NAM idle bias) and 24 kHz Nyquist oscillation are suppressed.
+    State prot = {};
+    init(&prot, nullptr);
+    apply_param(prot, P_OUTPUT, 24.0f);
+    for (int i = 0; i < 480; ++i) input[i] = 0.2f;
+    for (int b = 0; b < 50; ++b) process(&prot, inputs, outputs, 480);  // 0.5 s DC settle
+    for (int i = 0; i < 480; ++i) {
+        if (resona_fabsf(output[i]) > 1e-3f) return 13;
+    }
+    reset(&prot);
+    for (int i = 0; i < 480; ++i) input[i] = (i & 1) ? 0.2f : -0.2f;
+    for (int b = 0; b < 50; ++b) process(&prot, inputs, outputs, 480);  // settle 10 Hz HPF start edge
+    for (int i = 0; i < 480; ++i) {
+        if (resona_fabsf(output[i]) > 1e-4f) return 14;
     }
     return 0;
 }

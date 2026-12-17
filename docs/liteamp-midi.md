@@ -1,6 +1,6 @@
 # LiteAmp Box 外部 MIDI アサイン & Web ユーティリティ仕様
 
-対象: `LiteAmp Box v0.9.2` (`org.nslab.liteamp-box`) / `LiteAmp Post v0.9.1` / HTML ユーティリティ (`web/`)
+対象: `LiteAmp Box v0.9.3` (`org.nslab.liteamp-box`) / `LiteAmp Post v0.9.1` / HTML ユーティリティ (`web/`)
 
 ## 1. 受信仕様
 - **受信ポート**: USB MIDI・Bluetooth MIDI (BLE-MIDI)・UART MIDI すべてを受信。
@@ -26,6 +26,8 @@
 | `14` | Persistent Save | `64..127` で現在状態を本体フラッシュへ保存 | |
 | `15` | Copy Tone | `0..63`=A→B コピー / `64..127`=B→A コピー | |
 | `16` | Auto Gain Match | `0`=キャンセル / `1`=補正解除 / `2`・`64..95`=A基準でB調整 / `3`・`96..127`=B基準でA調整 | |
+| `17` | Preset Load | `0..15` でプリセット `P01..P16` を呼出（2ch + Cab + ActiveCH のみ） | 空スロット・Gain Match中は無視 |
+| `18` | Preset Save | `0..15` で現在トーンを `P01..P16` へ保存（既存名維持/未命名時デフォルト） | |
 | `64`, `80` | Active CH (互換) | `0..63`=CH A / `64..127`=CH B | `CC 10` の別名 |
 | `81` | Mute トグル (互換) | `64..127` でトグル | |
 | `102` | 全状態 SysEx 要求 | 任意の値で `STATE_SNAPSHOT (0x11)` を返信 | 双方向同期開始 |
@@ -81,7 +83,12 @@
 | `0x03` | Host → Box | `SET_EXACT_PARAM` | `[target_id, lo7, hi7]` (14-bit 符号付き整数)。量子化誤差ゼロの精密設定 |
 | `0x04` | Host → Box | `SET_GLOBAL_EQ` | `pack7([enabled, b0..b4(+30), level(+24), persist])` で本体 5-Band EQ を変更 |
 | `0x05` | Host → Box | `RESCAN_MODELS` | モデル再スキャン＋音声エンジン再構築＋`0x11` 返信（モデル転送完了後に呼ぶ） |
-| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(70 bytes)`。App状態・GainMatch進行(`raw[7]` bit0..3=phase, bit4=target_ch)・CH A/B・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
+| `0x06` | Host → Box | `GET_PRESETS` | 空。`0x12` (`PRESET_LIST`) で全 16 プリセット一覧を返送 |
+| `0x07` | Host → Box | `SAVE_PRESET_NAMED` | `[idx(0..15), ascii...]`（最大12文字）。現在 2ch+Cab+ActiveCH を保存し `0x11` と `0x12` を返信 |
+| `0x08` | Host → Box | `LOAD_PRESET` | `[idx(0..15)]`。保存済みプリセットを呼び出し `0x11` と `0x12` を返信（EQ/SlotMap は維持） |
+| `0x09` | Host → Box | `DELETE_PRESET` | `[idx(0..15)]`。該当スロットを空に初期化し `0x12` を返信 |
+| `0x11` | Box → Host | `STATE_SNAPSHOT` | `pack7(70 bytes)`。App状態・GainMatch進行(`raw[7]` bit0..3=phase, bit4=target_ch)・`active_preset`(`raw[15]` `0..15`)・CH A/B・EQ・スロット割当・Global設定・Global 5-Band EQ・メーター |
+| `0x12` | Box → Host | `PRESET_LIST` | `pack7(257 bytes)`。`raw[0]`=`active_preset(0..15)`、以降 16×16B (`[valid, active_ch, cab, ch0_amp|(ch1_amp<<4), name[12]]`) |
 
 ### `SET_EXACT_PARAM (0x03)` の `target_id` 一覧
 - `0..5`: CH A (`0:amp, 1:gate_tenths, 2:input_half, 3:out_norm, 4:color_pct, 5:delay_pct`)

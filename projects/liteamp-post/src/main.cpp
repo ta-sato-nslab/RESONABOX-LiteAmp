@@ -132,7 +132,9 @@ struct State {
     float color_param, delay_param, output_db_param, cab_mode_param, mute_param;
     float color_target, delay_target, output_gain_target, trim_gain, mute_gain_target;
     float color_smooth, color_update, output_gain, mute_gain;
-    // COLOR filters
+    // COLOR filters & input protection (10 Hz DC blocker + 18 kHz Nyquist LPF)
+    float dc_r, dc_x, dc_y;
+    Biquad nyq_lpf;
     Biquad hpf1;
     Biquad hpf2;
     Biquad color_lpf;
@@ -338,6 +340,10 @@ void reset(void *s)
     st.output_gain = st.output_gain_target;
     st.mute_gain = st.mute_gain_target;
 
+    st.dc_x = 0.0f;
+    st.dc_y = 0.0f;
+    st.nyq_lpf.clear();
+
     st.hpf1.identity();         st.hpf1.clear();
     st.hpf2.identity();         st.hpf2.clear();
     st.color_lpf.identity();    st.color_lpf.clear();
@@ -351,6 +357,17 @@ void init(void *s, const resona_host *host)
     st.inbox[0] = {};
     st.inbox[1] = {};
     st.sample_rate = (host && host->sample_rate > 0u) ? (float)host->sample_rate : 48000.0f;
+    st.dc_r = 1.0f - (2.0f * RESONA_PI * 10.0f / st.sample_rate);
+    {
+        float lpf_f = 18000.0f;
+        const float safe_nyq = st.sample_rate * 0.45f;
+        if (lpf_f > safe_nyq) lpf_f = safe_nyq;
+        const float lw = 2.0f * RESONA_PI * lpf_f / st.sample_rate;
+        const float lc = resona_cosf(lw);
+        const float la = resona_sinf(lw) / (2.0f * 0.70710678f);
+        set_biquad(st.nyq_lpf, (1.0f - lc) * 0.5f, 1.0f - lc, (1.0f - lc) * 0.5f,
+                   1.0f + la, -2.0f * lc, 1.0f - la);
+    }
     for (int ch = 0; ch < 2; ++ch)
         st.lanes[ch].input = st.lanes[ch].left = st.lanes[ch].right = nullptr;
     if (host && host->struct_size >= (uint32_t)offsetof(resona_host, tools) && host->memory) {
@@ -425,10 +442,15 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
             if ((pending[bank] & (1u << i)) && bank * 12 + i != P_MATCH_CHANNEL)
                 apply_param(st, bank * 12 + i, vals[bank][i]);
 
-    // 1. Copy / clamp input & smooth COLOR once per sample
+    // 1. Copy / clamp input, remove NAM DC offset (10 Hz HPF) & Nyquist limit-cycle (18 kHz LPF), smooth COLOR
+    const float dc_g = 0.5f * (1.0f + st.dc_r);
     for (uint32_t i = 0u; i < frames; ++i) {
         st.color_smooth += 0.0025f * (st.color_target - st.color_smooth);
-        out[i] = clampf(in[i], -8.0f, 8.0f);
+        const float x = clampf(in[i], -8.0f, 8.0f);
+        const float dc_y = flush_denorm(dc_g * (x - st.dc_x) + st.dc_r * st.dc_y);
+        st.dc_x = x;
+        st.dc_y = dc_y;
+        out[i] = clampf(st.nyq_lpf.process(dc_y), -8.0f, 8.0f);
     }
 
     // 2. Apply COLOR EQ (hard OFF when |color| <= 0.05%)
@@ -548,7 +570,7 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-post", "LiteAmp Post", "0.9.1",
+    "org.nslab.liteamp-post", "LiteAmp Post", "0.9.2",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,

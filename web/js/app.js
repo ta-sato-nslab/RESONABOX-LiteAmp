@@ -2,7 +2,8 @@
 import {
   DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC, MATCH_PHASES,
   outputNormToDb, dbToOutputNorm, encodeExactParam, encodeGetState, encodeSetSlotMap,
-  encodeSetGlobalEq, encodeRescanModels, encodeCC, decodeLiteAmpSysEx,
+  encodeSetGlobalEq, encodeRescanModels, encodeGetPresets, encodeSavePresetNamed,
+  encodeLoadPreset, encodeDeletePreset, encodeCC, decodeLiteAmpSysEx,
 } from './liteamp-midi.js';
 import {
   parseNamToNa2l, decodeAndProcessIr, decodeBinToIr, encodeIrToBin,
@@ -26,7 +27,7 @@ const app = {
   state: {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false,
     cab: 1, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
-    matchPhase: 0, matchTargetCh: 1,
+    matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
       { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
       { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
@@ -38,6 +39,11 @@ const app = {
     globalEq: { enabled: false, bands: [0, 0, 0, 0, 0], level: 0 },
   },
   slotTab: 'nam',
+  selectedPreset: 0,
+  presets: new Array(16).fill(null).map((_, i) => ({
+    index: i, valid: i === 0, activeCh: 0, cab: 1, ch0Amp: 5, ch1Amp: 5,
+    name: i === 0 ? 'INIT' : `PRESET ${String(i + 1).padStart(2, '0')}`,
+  })),
   namSlots: new Array(30).fill(null).map((_, i) => ({ slot: i, used: false, name: '', bytes: 0 })),
   irSlots: new Array(30).fill(null).map((_, i) => ({ slot: i, used: false, name: '', bytes: 0 })),
   stagedNam: null,
@@ -112,14 +118,21 @@ function handleIncomingMidi(bytes) {
     app.bridge?.handleMessage(bytes);
     return;
   }
-  // LiteAmp 状態スナップショット (F0 7D 4C 41 11 ...)
-  const snap = decodeLiteAmpSysEx(bytes);
-  if (snap) {
+  // LiteAmp 状態スナップショット / プリセット一覧 (F0 7D 4C 41 11 / 12 ...)
+  const msg = decodeLiteAmpSysEx(bytes);
+  if (msg?.type === 'state') {
     const prevPhase = app.state.matchPhase ?? 0;
-    app.state = snap;
+    app.state = msg;
     addLog('RX', bytes, 'STATE_SNAPSHOT');
-    onMatchPhaseUpdate(prevPhase, snap);
+    onMatchPhaseUpdate(prevPhase, msg);
     renderAll();
+    return;
+  }
+  if (msg?.type === 'presets') {
+    app.presets = msg.slots;
+    app.state.activePreset = msg.activePreset;
+    addLog('RX', bytes, 'PRESET_LIST');
+    renderPresetBar();
     return;
   }
   addLog('RX', bytes);
@@ -146,6 +159,7 @@ async function attachTransport(transport) {
   }
 
   await sendMidi(encodeGetState(), 'GET_STATE');
+  await sendMidi(encodeGetPresets(), 'GET_PRESETS');
   await reloadModelSlots().catch((e) => addLog('ERR', [], `ModelSlots: ${e.message}`));
 }
 
@@ -531,7 +545,32 @@ async function onMatchPhaseUpdate(prevPhase, snap) {
   }
 }
 
+function renderPresetBar() {
+  const sel = $('presetSelect');
+  const inp = $('presetNameInput');
+  if (!sel || !inp) return;
+
+  const active = app.state.activePreset ?? 0;
+  sel.innerHTML = '';
+  app.presets.forEach((p, idx) => {
+    const num = `P${String(idx + 1).padStart(2, '0')}`;
+    const mark = p.valid && idx === active ? '★ ' : '';
+    const text = p.valid ? `${mark}${num} ${p.name}` : `${num} (EMPTY)`;
+    sel.add(new Option(text, String(idx)));
+  });
+  app.selectedPreset = clamp(app.selectedPreset ?? 0, 0, 15);
+  sel.value = String(app.selectedPreset);
+
+  const cur = app.presets[app.selectedPreset];
+  if (document.activeElement !== inp) {
+    inp.value = cur?.valid ? cur.name : '';
+  }
+  $('btnPresetLoad').disabled = !cur?.valid;
+  $('btnPresetDelete').disabled = !cur?.valid;
+}
+
 function renderToneTab() {
+  renderPresetBar();
   const st = app.state;
   const isMatching = st.matchPhase >= 1 && st.matchPhase <= 4;
   $('btnMatchBtoA').disabled = isMatching;
@@ -950,6 +989,79 @@ function wireEvents() {
 
   $('btnQuickMute').onclick = () => sendMidi(encodeExactParam(14, app.state.muted ? 0 : 1), 'MUTE');
   $('btnQuickSave').onclick = () => sendMidi(encodeCC(CC.SAVE, 127, app.state.global.midiChannel), 'SAVE_STORE');
+
+  $('presetSelect').onchange = () => {
+    app.selectedPreset = clamp(Number($('presetSelect').value) || 0, 0, 15);
+    const cur = app.presets[app.selectedPreset];
+    $('presetNameInput').value = cur?.valid ? cur.name : '';
+    renderPresetBar();
+  };
+  $('btnPresetLoad').onclick = () => sendMidi(encodeLoadPreset(app.selectedPreset), `LOAD_PRESET P${String(app.selectedPreset + 1).padStart(2, '0')}`);
+  $('btnPresetSave').onclick = () => {
+    const nm = $('presetNameInput').value.trim();
+    sendMidi(encodeSavePresetNamed(app.selectedPreset, nm), `SAVE_PRESET P${String(app.selectedPreset + 1).padStart(2, '0')} (${nm || 'keep'})`);
+  };
+  $('btnPresetDelete').onclick = () => {
+    const label = `P${String(app.selectedPreset + 1).padStart(2, '0')}`;
+    if (!confirm(`プリセット ${label} を削除（空スロットに戻す）しますか？`)) return;
+    sendMidi(encodeDeletePreset(app.selectedPreset), `DELETE_PRESET ${label}`);
+  };
+  $('btnPresetExport').onclick = () => {
+    const cur = app.presets[app.selectedPreset];
+    const name = $('presetNameInput').value.trim() || cur?.name || `PRESET ${String(app.selectedPreset + 1).padStart(2, '0')}`;
+    const payload = {
+      format: 'liteamp-preset-v1',
+      name: name.slice(0, 12),
+      activeCh: app.state.activeCh & 1,
+      cab: clamp(Math.round(app.state.cab ?? 1), 0, 3),
+      ch: app.state.ch.map((c) => ({
+        amp: c.amp, gateTenths: c.gateTenths, inputHalf: c.inputHalf,
+        outNorm: c.outNorm, colorPct: c.colorPct, delayPct: c.delayPct,
+      })),
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
+    const num = String(app.selectedPreset + 1).padStart(2, '0');
+    triggerDownload(bytes, `liteamp-preset-P${num}.json`, 'application/json');
+  };
+  $('btnPresetImport').onclick = () => $('presetImportFile').click();
+  $('presetImportFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const obj = JSON.parse(await f.text());
+      if (!Array.isArray(obj.ch) || obj.ch.length < 2) throw new Error('ch[2] が見つかりません');
+      const sanitizeCh = (src, fallback) => ({
+        amp: clamp(Math.round(Number(src?.amp ?? fallback.amp)), 0, 6),
+        gateTenths: clamp(Math.round(Number(src?.gateTenths ?? fallback.gateTenths)), 0, 800),
+        inputHalf: clamp(Math.round(Number(src?.inputHalf ?? fallback.inputHalf)), -48, 24),
+        outNorm: clamp(Math.round(Number(src?.outNorm ?? fallback.outNorm)), 0, 100),
+        colorPct: clamp(Math.round(Number(src?.colorPct ?? fallback.colorPct)), -100, 100),
+        delayPct: clamp(Math.round(Number(src?.delayPct ?? fallback.delayPct)), 0, 100),
+      });
+      const ch0 = sanitizeCh(obj.ch[0], app.state.ch[0]);
+      const ch1 = sanitizeCh(obj.ch[1], app.state.ch[1]);
+      const cab = clamp(Math.round(Number(obj.cab ?? app.state.cab)), 0, 3);
+      const activeCh = (Number(obj.activeCh ?? app.state.activeCh) ? 1 : 0);
+      const cleanName = String(obj.name ?? f.name.replace(/\.json$/i, '')).replace(/[^\x20-\x7e]/g, '').trim().slice(0, 12)
+        || `PRESET ${String(app.selectedPreset + 1).padStart(2, '0')}`;
+
+      app.state.ch = [ch0, ch1];
+      app.state.cab = cab;
+      app.state.activeCh = activeCh;
+      $('presetNameInput').value = cleanName;
+      renderAll();
+
+      const keys = ['amp', 'gateTenths', 'inputHalf', 'outNorm', 'colorPct', 'delayPct'];
+      for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(i, ch0[keys[i]]));
+      for (let i = 0; i < keys.length; i++) await sendMidi(encodeExactParam(6 + i, ch1[keys[i]]));
+      await sendMidi(encodeExactParam(12, cab));
+      await sendMidi(encodeExactParam(13, activeCh));
+      await sendMidi(encodeSavePresetNamed(app.selectedPreset, cleanName), `IMPORT_PRESET P${String(app.selectedPreset + 1).padStart(2, '0')}`);
+    } catch (err) {
+      alert(`JSON プリセット読込失敗: ${err.message}`);
+    }
+  };
 
   $('btnSelectChA').onclick = () => sendMidi(encodeExactParam(13, 0), 'CH A');
   $('btnSelectChB').onclick = () => sendMidi(encodeExactParam(13, 1), 'CH B');

@@ -35,6 +35,8 @@ export const CC = Object.freeze({
   SAVE: 14,
   COPY_TONE: 15,
   GAIN_MATCH: 16,
+  PRESET_LOAD: 17,
+  PRESET_SAVE: 18,
   // Active CH (20..25), CH A (30..35), CH B (40..45)
   CH_A_BASE: 30,
   CH_B_BASE: 40,
@@ -146,6 +148,32 @@ export function encodeRescanModels() {
   return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x05, 0xf7]);
 }
 
+export function encodeGetPresets() {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x06, 0xf7]);
+}
+
+export function encodeSavePresetNamed(idx, name = '') {
+  const clean = String(name ?? '')
+    .split('')
+    .filter((ch) => {
+      const c = ch.charCodeAt(0);
+      return c >= 0x20 && c <= 0x7e;
+    })
+    .join('')
+    .trimEnd()
+    .slice(0, 12);
+  const nameBytes = Array.from(clean, (ch) => ch.charCodeAt(0) & 0x7f);
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x07, idx & 0x0f, ...nameBytes, 0xf7]);
+}
+
+export function encodeLoadPreset(idx) {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x08, idx & 0x0f, 0xf7]);
+}
+
+export function encodeDeletePreset(idx) {
+  return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x09, idx & 0x0f, 0xf7]);
+}
+
 export function encodeCC(cc, val, channel = 0) {
   const ch = channel >= 1 && channel <= 16 ? (channel - 1) : 0;
   return Uint8Array.from([0xb0 | ch, cc & 0x7f, Math.max(0, Math.min(127, Math.round(val)))]);
@@ -154,7 +182,33 @@ export function encodeCC(cc, val, channel = 0) {
 export function decodeLiteAmpSysEx(bytes) {
   if (bytes.length < 7 || bytes[0] !== 0xf0 || bytes[bytes.length - 1] !== 0xf7) return null;
   if (bytes[1] !== 0x7d || bytes[2] !== 0x4c || bytes[3] !== 0x41) return null;
-  if (bytes[4] !== 0x11) return null;
+
+  const cmd = bytes[4];
+  if (cmd === 0x12) {
+    const raw = unpack7(bytes.subarray(5, bytes.length - 1));
+    if (raw.length < 257) return null;
+    const slots = [];
+    for (let i = 0; i < 16; i++) {
+      const off = 1 + i * 16;
+      let name = '';
+      for (let j = 0; j < 12; j++) {
+        const c = raw[off + 4 + j];
+        if (c === 0) break;
+        if (c >= 0x20 && c <= 0x7e) name += String.fromCharCode(c);
+      }
+      slots.push({
+        index: i,
+        valid: raw[off] !== 0,
+        activeCh: raw[off + 1] & 1,
+        cab: raw[off + 2],
+        ch0Amp: raw[off + 3] & 0x0f,
+        ch1Amp: (raw[off + 3] >> 4) & 0x0f,
+        name: name || `PRESET ${String(i + 1).padStart(2, '0')}`,
+      });
+    }
+    return { type: 'presets', activePreset: raw[0] & 0x0f, slots };
+  }
+  if (cmd !== 0x11) return null;
 
   const raw = unpack7(bytes.subarray(5, bytes.length - 1));
   if (raw.length < 70 || raw[0] !== 1) return null;
@@ -190,6 +244,7 @@ export function decodeLiteAmpSysEx(bytes) {
     cpuPct: raw[6],
     matchPhase: raw[7] & 0x0f,
     matchTargetCh: (raw[7] >> 4) & 1,
+    activePreset: raw[15] & 0x0f,
     ch: [readCh(8), readCh(16)],
     eq,
     ampSlots: Array.from(raw.subarray(44, 51)),

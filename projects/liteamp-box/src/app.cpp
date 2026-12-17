@@ -37,8 +37,13 @@ static constexpr uint32_t kNumAmps = 7u;
 static constexpr uint32_t kNumCabs = 3u;
 static constexpr uint32_t kCabOff = 3u;
 static constexpr uint32_t kMaxModelSlots = 30u;
-static constexpr uint32_t kStoreMagic = 0x4C413130u;    // 'LA10'
-static constexpr uint32_t kSlotMapMagic = 0x4C415331u;  // 'LAS1'
+static constexpr uint32_t kNumPresets = 16u;
+static constexpr uint32_t kPresetNameLen = 12u;
+static constexpr uint32_t kStoreMagic = 0x4C413130u;      // 'LA10'
+static constexpr uint32_t kSlotMapMagic = 0x4C415331u;    // 'LAS1'
+static constexpr uint32_t kPresetBankMagic = 0x4C415031u; // 'LAP1'
+static constexpr uint32_t kPresetBankOffset = 256u;
+static constexpr uint32_t kChBannerMs = 1000u;
 static constexpr uint32_t kTimerPoll = 1u;
 static constexpr uint32_t kTimerChannelSwitch = 2u;
 // Pre ramps over 12 ms. Allow one 256-frame block for parameter delivery before rerouting.
@@ -84,7 +89,8 @@ enum FocusItem : uint8_t {
 enum class ChannelSwitch : uint8_t { Idle, NamOverlap, FadeOut };
 
 enum MenuRow : uint8_t {
-    MENU_LATENCY = 0,
+    MENU_PRESETS = 0,
+    MENU_LATENCY,
     MENU_AUDIO,
     MENU_COPY_CH,
     MENU_EQ_ENABLE,
@@ -95,7 +101,7 @@ enum MenuRow : uint8_t {
     MENU_COUNT
 };
 
-enum class ConfigPage : uint8_t { Menu, Eq, Match };
+enum class ConfigPage : uint8_t { Menu, Presets, Eq, Match };
 enum class MatchPhase : uint8_t { Ready, WaitA, SampleA, WaitB, SampleB, Done, Failed };
 enum class MatchCommand : uint8_t { Cancel = 0, StartA = 1, StartB = 2, ApplyBtoA = 3, Clear = 4, Pause = 5, ApplyAtoB = 6 };
 
@@ -178,9 +184,27 @@ struct PersistentStore {
     ConfigSettings config;
     SlotMapSettings slot_map;
 };
+static_assert(sizeof(PersistentStore) <= kPresetBankOffset, "PersistentStore exceeds kPresetBankOffset");
+
+struct TonePreset {
+    uint8_t valid;             // 0 = empty, 1 = populated
+    uint8_t cab;               // 0..3 (3 = OFF)
+    uint8_t active_ch;         // 0 or 1
+    uint8_t reserved;
+    char name[kPresetNameLen]; // fixed 12-byte ASCII name, zero-padded
+    ChannelParams ch[2];       // 2ch params only
+};
+struct PresetBank {
+    uint32_t magic;
+    uint8_t active_preset;     // 0..15
+    uint8_t reserved[3];
+    TonePreset slots[kNumPresets];
+};
+static_assert(kPresetBankOffset + sizeof(PresetBank) <= 4096u, "PresetBank exceeds app_store");
 
 struct AppState {
     PersistentStore store;
+    PresetBank presets;
 
     // Discovered storage entry IDs (0 if missing / simulator preview)
     uint32_t nam_entry_ids[kNumAmps];
@@ -216,6 +240,7 @@ struct AppState {
     bool in_menu;
     uint8_t menu_row;
     ConfigPage config_page;
+    uint8_t preset_cursor;
     uint8_t eq_row;
     MatchPhase match_phase;
     uint8_t match_return_ch;
@@ -240,6 +265,7 @@ struct AppState {
     uint8_t out_level;    // 0..9
     uint8_t cpu_pct;      // 0..100+
     uint32_t clip_until_ms;
+    uint32_t ch_banner_until_ms;
     uint32_t toast_until_ms;
     char toast[28];
 
@@ -371,6 +397,55 @@ static void set_defaults(PersistentStore &st)
     for (uint32_t i = 0u; i < kNumCabs; ++i) st.slot_map.cab_slot[i] = kDefaultCabSlots[i];
 }
 
+static void sanitize_channel_params(ChannelParams &cp)
+{
+    if (cp.amp >= kNumAmps) cp.amp = 5u;
+    cp.gate_tenths = (int16_t)clampi(cp.gate_tenths, 0, 800);
+    cp.input_half = (int16_t)clampi(cp.input_half, -48, 24);
+    if (cp.out_norm > 100u) cp.out_norm = 80u;
+    cp.color_pct = (int8_t)clampi(cp.color_pct, -100, 100);
+    if (cp.delay_pct > 100u) cp.delay_pct = 0u;
+}
+
+static void default_preset_name(char *dst, uint8_t idx)
+{
+    char tmp[16];
+    const unsigned n = (unsigned)(idx % kNumPresets) + 1u;
+    snprintf(tmp, sizeof(tmp), "PRESET %02u", n);
+    for (uint32_t i = 0u; i < kPresetNameLen; ++i) dst[i] = '\0';
+    for (uint32_t i = 0u; i < kPresetNameLen && tmp[i]; ++i) dst[i] = tmp[i];
+}
+
+static void sanitize_preset_name(char *dst, const char *src, size_t src_len, uint8_t fallback_idx)
+{
+    char buf[kPresetNameLen];
+    size_t len = 0u;
+    for (size_t i = 0u; i < src_len && len < kPresetNameLen; ++i) {
+        const char ch = src[i];
+        if (ch == '\0') break;
+        if (ch >= 0x20 && ch <= 0x7E) buf[len++] = ch;
+    }
+    while (len > 0u && buf[len - 1u] == ' ') --len;
+    if (len == 0u) {
+        default_preset_name(dst, fallback_idx);
+        return;
+    }
+    for (uint32_t i = 0u; i < kPresetNameLen; ++i) {
+        dst[i] = (i < len) ? buf[i] : '\0';
+    }
+}
+
+static void preset_name_cstr(const TonePreset &p, char *out, size_t cap)
+{
+    if (!out || cap == 0u) return;
+    size_t i = 0u;
+    while (i < kPresetNameLen && i + 1u < cap && p.name[i]) {
+        out[i] = p.name[i];
+        ++i;
+    }
+    out[i] = '\0';
+}
+
 static void validate_store(PersistentStore &st)
 {
     if (st.magic != kStoreMagic) {
@@ -379,12 +454,7 @@ static void validate_store(PersistentStore &st)
         st.slot_map.magic = 0u;
     }
     for (int c = 0; c < 2; ++c) {
-        if (st.ch[c].amp >= kNumAmps) st.ch[c].amp = 5u;
-        st.ch[c].gate_tenths = (int16_t)clampi(st.ch[c].gate_tenths, 0, 800);
-        st.ch[c].input_half = (int16_t)clampi(st.ch[c].input_half, -48, 24);
-        if (st.ch[c].out_norm > 100u) st.ch[c].out_norm = 80u;
-        st.ch[c].color_pct = (int8_t)clampi(st.ch[c].color_pct, -100, 100);
-        if (st.ch[c].delay_pct > 100u) st.ch[c].delay_pct = 0u;
+        sanitize_channel_params(st.ch[c]);
     }
     if (st.cab > kCabOff) st.cab = 1u;
     st.active_ch &= 1u;
@@ -412,6 +482,45 @@ static void validate_store(PersistentStore &st)
     }
 }
 
+static void validate_presets(PresetBank &pb, const PersistentStore &fallback_store)
+{
+    if (pb.magic != kPresetBankMagic) {
+        pb = {};
+        pb.magic = kPresetBankMagic;
+        pb.active_preset = 0u;
+        // Initialize slot 0 from current 2ch tone so bank starts with a usable tone
+        TonePreset &p0 = pb.slots[0];
+        p0.valid = 1u;
+        p0.cab = fallback_store.cab <= kCabOff ? fallback_store.cab : 1u;
+        p0.active_ch = fallback_store.active_ch & 1u;
+        p0.ch[0] = fallback_store.ch[0];
+        p0.ch[1] = fallback_store.ch[1];
+        sanitize_preset_name(p0.name, "INIT", 4u, 0u);
+        for (uint32_t i = 1u; i < kNumPresets; ++i) {
+            pb.slots[i].cab = p0.cab;
+            default_preset_name(pb.slots[i].name, (uint8_t)i);
+        }
+    }
+    if (pb.active_preset >= kNumPresets) pb.active_preset = 0u;
+    for (uint32_t i = 0u; i < kNumPresets; ++i) {
+        TonePreset &tp = pb.slots[i];
+        tp.valid = tp.valid ? 1u : 0u;
+        if (tp.cab > kCabOff) tp.cab = 1u;
+        tp.active_ch &= 1u;
+        tp.reserved = 0u;
+        sanitize_channel_params(tp.ch[0]);
+        sanitize_channel_params(tp.ch[1]);
+        sanitize_preset_name(tp.name, tp.name, kPresetNameLen, (uint8_t)i);
+    }
+}
+
+static void save_preset_bank(AppState *s)
+{
+    if (P && P->app_store_write) {
+        P->app_store_write(kPresetBankOffset, &s->presets, sizeof(s->presets));
+    }
+}
+
 static void save_store(AppState *s)
 {
     if (P && P->app_store_write) {
@@ -419,21 +528,37 @@ static void save_store(AppState *s)
     }
 }
 
+static bool is_same_amp_ch_b(const AppState *s)
+{
+    return (s->store.active_ch & 1u) == 1u &&
+           s->store.ch[0].amp == s->store.ch[1].amp;
+}
+
+static void trigger_channel_banner(AppState *s)
+{
+    s->ch_banner_until_ms = s->now_ms + kChBannerMs;
+    s->dirty = true;
+}
+
 static void update_physical_led(AppState *s)
 {
     if (!P || !P->rgb_set) return;
     const uint8_t amp = s->store.ch[s->store.active_ch & 1u].amp;
     const AmpModelInfo &info = kAmps[amp < kNumAmps ? amp : 5u];
+    const bool white_ch_b = is_same_amp_ch_b(s);
+    const uint8_t r = white_ch_b ? 255u : info.r;
+    const uint8_t g = white_ch_b ? 255u : info.g;
+    const uint8_t b = white_ch_b ? 255u : info.b;
     if (s->muted) {
         resona_rgb_config cfg = {
             RESONA_RGB_VERSION, sizeof(resona_rgb_config),
             RESONA_RGB_BREATHE, 1400u,
-            info.r, info.g, info.b, 180u,
+            r, g, b, 180u,
             0u, 0u, 0u, 0u
         };
         P->rgb_set(&cfg);
     } else {
-        resona_rgb_config cfg = resona_rgb_solid(info.r, info.g, info.b, 210u);
+        resona_rgb_config cfg = resona_rgb_solid(r, g, b, 210u);
         P->rgb_set(&cfg);
     }
 }
@@ -661,7 +786,7 @@ static void send_state_sysex(AppState *s, uint32_t port)
         p[4] = cp.out_norm <= 100u ? cp.out_norm : 80u;
         p[5] = (uint8_t)clampi((int)cp.color_pct + 100, 0, 200);
         p[6] = cp.delay_pct <= 100u ? cp.delay_pct : 0u;
-        p[7] = 0u;
+        p[7] = (c == 0) ? (uint8_t)(s->presets.active_preset & 0x0Fu) : 0u;
     }
 
     for (uint8_t i = 0u; i < kEqFieldCount; ++i) {
@@ -712,6 +837,35 @@ static void send_state_sysex(AppState *s, uint32_t port)
     s->last_midi_push_ms = s->now_ms;
 }
 
+static void send_preset_list_sysex(AppState *s, uint32_t port)
+{
+    if (!P || !P->midi_send) return;
+    uint8_t raw[1u + kNumPresets * 16u];
+    memset(raw, 0, sizeof(raw));
+    raw[0] = s->presets.active_preset & 0x0Fu;
+    for (uint32_t i = 0u; i < kNumPresets; ++i) {
+        const TonePreset &tp = s->presets.slots[i];
+        uint8_t *dst = &raw[1u + i * 16u];
+        dst[0] = tp.valid ? 1u : 0u;
+        dst[1] = tp.active_ch & 1u;
+        dst[2] = tp.cab <= kCabOff ? tp.cab : 1u;
+        dst[3] = (uint8_t)((tp.ch[0].amp & 0x0Fu) | ((tp.ch[1].amp & 0x0Fu) << 4));
+        for (uint32_t j = 0u; j < kPresetNameLen; ++j) {
+            const uint8_t ch = (uint8_t)tp.name[j];
+            dst[4u + j] = (ch >= 0x20u && ch <= 0x7Eu) ? ch : 0u;
+        }
+    }
+    uint8_t msg[320];
+    msg[0] = 0xF0u;
+    msg[1] = 0x7Du;
+    msg[2] = 0x4Cu;
+    msg[3] = 0x41u;
+    msg[4] = 0x12u;  // PRESET_LIST
+    const size_t packed = pack7_encode(raw, sizeof(raw), &msg[5]);
+    msg[5u + packed] = 0xF7u;
+    P->midi_send(port, msg, (uint32_t)(6u + packed));
+}
+
 static void toggle_eq(AppState *s)
 {
     const bool enable = !s->store.config.eq_enabled;
@@ -747,9 +901,9 @@ static void init_flat_nam(resona_effect_handle h)
 static void init_flat_cab(resona_effect_handle h)
 {
     if (!h) return;
-    // Neutral flat Cab settings: LOW CUT min (0.0), HIGH CUT max (1.0), LEVEL 0dB (0.5)
+    // Neutral flat Cab settings: LOW CUT min (0.0), HIGH CUT safe margin below Nyquist (0.92), LEVEL 0dB (0.5)
     g_fx.param(h, 0u, 0.0f);
-    g_fx.param(h, 1u, 1.0f);
+    g_fx.param(h, 1u, 0.92f);
     g_fx.param(h, 2u, 0.5f);
 }
 
@@ -981,11 +1135,15 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
 
     if (!s->h_post) {
         g_fx.clear_error();
-        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.1");
+        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.2");
         if (!s->h_post) {
             char message[64];
-            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.1 unavailable (%d)", g_fx.error());
+            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.2 unavailable (%d)", g_fx.error());
             P->log(message);
+            g_fx.clear_error();
+            s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.1");
+        }
+        if (!s->h_post) {
             g_fx.clear_error();
             s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
         }
@@ -1085,6 +1243,7 @@ static void finish_channel_switch(AppState *s)
             }
         }
         update_physical_led(s);
+        trigger_channel_banner(s);
         s->dirty = true;
     }
 }
@@ -1107,7 +1266,7 @@ static void switch_channel(AppState *s, uint8_t next_ch)
         push_pre_params(s, next_ch);
         push_post_channel_params(s);
         update_physical_led(s);
-        s->dirty = true;
+        trigger_channel_banner(s);
         return;
     }
 
@@ -1129,14 +1288,14 @@ static void switch_channel(AppState *s, uint8_t next_ch)
             push_post_params(s);
             schedule_channel_switch(s);
             update_physical_led(s);
-            s->dirty = true;
+            trigger_channel_banner(s);
             return;
         }
     }
 
     if (s->store.active_ch == next_ch) {
         update_physical_led(s);
-        s->dirty = true;
+        trigger_channel_banner(s);
         return;
     }
     if (resident_target || s->loaded_amp != s->store.ch[next_ch].amp || (s->h_fader[0] && s->h_fader[1])) {
@@ -1160,7 +1319,7 @@ static void switch_channel(AppState *s, uint8_t next_ch)
     }
     push_post_params(s);
     update_physical_led(s);
-    s->dirty = true;
+    trigger_channel_banner(s);
 }
 
 static void toggle_mute(AppState *s)
@@ -1196,6 +1355,57 @@ static bool set_config_audio(AppState *s, bool in_menu, bool bypass)
     if (!in_menu) push_post_mute(s);
     s->dirty = true;
     return true;
+}
+
+static bool load_preset(AppState *s, uint8_t idx)
+{
+    idx &= 0x0Fu;
+    const TonePreset &tp = s->presets.slots[idx];
+    if (!tp.valid) return false;
+    s->store.ch[0] = tp.ch[0];
+    s->store.ch[1] = tp.ch[1];
+    s->store.cab = tp.cab <= kCabOff ? tp.cab : 1u;
+    s->store.active_ch = tp.active_ch & 1u;
+    s->presets.active_preset = idx;
+    s->preset_cursor = idx;
+    s->channel_switch = ChannelSwitch::Idle;
+    rebuild_audio_engine(s, false);
+    update_physical_led(s);
+    save_store(s);
+    save_preset_bank(s);
+    mark_dirty(s);
+    return true;
+}
+
+static void save_preset(AppState *s, uint8_t idx, const char *name, size_t name_len)
+{
+    idx &= 0x0Fu;
+    TonePreset &tp = s->presets.slots[idx];
+    tp.valid = 1u;
+    tp.cab = s->store.cab <= kCabOff ? s->store.cab : 1u;
+    tp.active_ch = s->store.active_ch & 1u;
+    tp.ch[0] = s->store.ch[0];
+    tp.ch[1] = s->store.ch[1];
+    if (name && name_len > 0u) {
+        sanitize_preset_name(tp.name, name, name_len, idx);
+    } else {
+        sanitize_preset_name(tp.name, tp.name, kPresetNameLen, idx);
+    }
+    s->presets.active_preset = idx;
+    s->preset_cursor = idx;
+    save_store(s);
+    save_preset_bank(s);
+    mark_dirty(s);
+}
+
+static void delete_preset(AppState *s, uint8_t idx)
+{
+    idx &= 0x0Fu;
+    TonePreset &tp = s->presets.slots[idx];
+    tp.valid = 0u;
+    default_preset_name(tp.name, idx);
+    save_preset_bank(s);
+    mark_dirty(s);
 }
 
 static bool matching(const AppState *s)
@@ -1600,13 +1810,13 @@ static void draw_eq_settings(const resona_ui *ui, const AppState *s, uint16_t ac
         draw_centered_text(ui, x, 121, 1u, color, label);
         draw_centered_text(ui, x, 131, 2u, color, text);
     }
-    ui->text(ui->ctx, 24, 145, 1u, subdued, "E1 SELECT   E2 TURN:ADJ CLICK:EQ");
-    ui->text(ui->ctx, 24, 153, 1u, subdued, "2X RESET   HOLD E1:BACK E2:HOME");
+    ui->text(ui->ctx, 24, 145, 1u, subdued, "KNOB:SEL   FSW TURN:ADJ CLICK:EQ");
+    ui->text(ui->ctx, 24, 153, 1u, subdued, "2X:RESET   HOLD KNOB:BACK FSW:HOME");
 }
 
 static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t accent)
 {
-    draw_config_frame(ui, accent, "GAIN MATCH", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT");
+    draw_config_frame(ui, accent, "GAIN MATCH", "KNOB:TURN/CLICK   HOLD KNOB/FSW:EXIT");
     if (matching(s)) {
         const char *status = "MEASURING";
         switch (s->match_phase) {
@@ -1639,8 +1849,36 @@ static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t
     draw_config_row(ui, accent, 2u, s->match_row == 2u, "MATCH TRIM", "CLEAR");
 }
 
+static void draw_preset_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
+{
+    const unsigned page = s->preset_cursor / kConfigVisibleRows;
+    const unsigned pages = (kNumPresets + kConfigVisibleRows - 1u) / kConfigVisibleRows;
+    draw_config_frame(ui, accent, "PRESETS", "KNOB:LOAD  FSW:SAVE  HOLD KNOB:BACK", page, pages);
+
+    const uint32_t first = page * kConfigVisibleRows;
+    for (uint8_t i = 0u; i < kConfigVisibleRows && first + i < kNumPresets; ++i) {
+        const uint32_t idx = first + i;
+        const TonePreset &tp = s->presets.slots[idx];
+        char name_buf[kPresetNameLen + 1u];
+        if (tp.valid) {
+            preset_name_cstr(tp, name_buf, sizeof(name_buf));
+        } else {
+            copy_label(name_buf, sizeof(name_buf), "(EMPTY)");
+        }
+        char label[24];
+        const char mark = (tp.valid && idx == s->presets.active_preset) ? '*' : ' ';
+        snprintf(label, sizeof(label), "%cP%02u %s", mark, (unsigned)(idx + 1u), name_buf);
+        const char *val = tp.valid ? ((tp.active_ch & 1u) == 0u ? "CHA" : "CHB") : "---";
+        draw_config_row(ui, accent, i, s->preset_cursor == idx, label, val);
+    }
+}
+
 static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
 {
+    if (s->config_page == ConfigPage::Presets) {
+        draw_preset_menu(ui, s, accent);
+        return;
+    }
     if (s->config_page == ConfigPage::Eq) {
         draw_eq_settings(ui, s, accent);
         return;
@@ -1652,9 +1890,13 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
     const unsigned page = s->menu_row / kConfigVisibleRows;
     const int first = (int)page * kConfigVisibleRows;
     const unsigned pages = (MENU_COUNT + kConfigVisibleRows - 1u) / kConfigVisibleRows;
-    draw_config_frame(ui, accent, "SETTINGS", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT", page, pages);
+    draw_config_frame(ui, accent, "SETTINGS", "KNOB:TURN/CLICK   HOLD KNOB/FSW:EXIT", page, pages);
+
+    char preset_badge[8];
+    snprintf(preset_badge, sizeof(preset_badge), "P%02u", (unsigned)(s->presets.active_preset & 0x0Fu) + 1u);
 
     const char *values[MENU_COUNT] = {
+        preset_badge,
         (s->block_frames <= 64) ? "64 FRAMES" : (s->block_frames <= 128 ? "128 FRAMES" : "256 FRAMES"),
         s->store.config.bypass ? "BYPASS" : "MUTE",
         s->store.active_ch == 0 ? "A TO B" : "B TO A",
@@ -1666,6 +1908,7 @@ static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t ac
     };
 
     static const char *const kRowNames[MENU_COUNT] = {
+        "PRESETS",
         "LATENCY",
         "CONFIG AUDIO",
         "COPY TONE",
@@ -1700,9 +1943,31 @@ static void draw_mute_overlay(const resona_ui *ui, const AppState *s, uint16_t a
         ui->rect(ui->ctx, 58, 90, fill, 10, accent);
     }
 
-    const char *hint = "ENC2: PRESS TO UNMUTE / HOLD FOR CONFIG";
+    const char *hint = "FSW: PRESS TO UNMUTE / HOLD FOR CONFIG";
     const int32_t hw = text10_w(s, hint);
     draw_text10(ui, s, 160 - hw / 2, 112, accent, hint);
+}
+
+static void draw_channel_banner(const resona_ui *ui, const AppState *s, uint16_t amp_accent)
+{
+    const uint8_t act_ch = s->store.active_ch & 1u;
+    const ChannelParams &cp = s->store.ch[act_ch];
+    const bool same_amp_b = is_same_amp_ch_b(s);
+    const uint16_t banner_col = same_amp_b ? rgb565(255, 255, 255) : amp_accent;
+
+    draw_box_frame(ui, 34, 38, 252, 96, rgb565(14, 17, 24), banner_col, 2);
+    ui->rect(ui->ctx, 36, 40, 248, 4, banner_col);
+
+    const char *ch_label = (act_ch == 0u) ? "CH A" : "CH B";
+    draw_centered_text(ui, 160, 50, 4u, banner_col, ch_label);
+
+    const char *amp_nm = s->amp_display_name[cp.amp < kNumAmps ? cp.amp : 5u];
+    const int32_t aw = text13_w(s, amp_nm);
+    draw_text13(ui, s, 160 - aw / 2, 90, rgb565(240, 245, 252), amp_nm);
+
+    const char *sub = same_amp_b ? "SAME AMP - CH B" : "CHANNEL ACTIVE";
+    const int32_t sw = text10_w(s, sub);
+    draw_text10(ui, s, 160 - sw / 2, 112, same_amp_b ? banner_col : rgb565(150, 162, 182), sub);
 }
 
 static void draw_main(AppState *s)
@@ -1855,13 +2120,15 @@ static void draw_main(AppState *s)
         draw_text10(ui, s, 72, 153, rgb565(255, 170, 60), "SIMULATOR / PACK PREVIEW");
     } else {
         const char *mode_tag = s->shared_pre ? "2CH:SHARED" : (s->h_standby_nam ? "2 NAM" : "1 NAM");
-        draw_text10(ui, s, 68, 153, rgb565(118, 130, 148), "E1:SEL  E2:A/B  HOLD:CFG");
+        draw_text10(ui, s, 68, 153, rgb565(118, 130, 148), "KNOB:SEL FSW:A/B HOLD:CFG");
         const int32_t mw = text10_w(s, mode_tag);
         draw_text10(ui, s, 298 - mw, 153, accent_dim, mode_tag);
     }
 
     if (s->muted) {
         draw_mute_overlay(ui, s, accent);
+    } else if (s->ch_banner_until_ms > s->now_ms) {
+        draw_channel_banner(ui, s, accent);
     }
 
     P->screen_present(0, 0, 0, 0);
@@ -1911,6 +2178,36 @@ static void handle_eq_input(AppState *s, const resona_event &in)
 
 static void handle_menu_input(AppState *s, const resona_event &in)
 {
+    if (s->config_page == ConfigPage::Presets) {
+        const bool selector = in.input == RESONA_INPUT_SELECTOR;
+        const bool customize = in.input == RESONA_INPUT_CUSTOMIZE;
+        if (!selector && !customize) return;
+        if (in.kind == RESONA_EVENT_LONG) {
+            if (selector) set_config_page(s, ConfigPage::Menu);
+            else close_config(s);
+            return;
+        }
+        if (selector && in.kind == RESONA_EVENT_TURN) {
+            int next = ((int)s->preset_cursor + in.value) % (int)kNumPresets;
+            if (next < 0) next += (int)kNumPresets;
+            s->preset_cursor = (uint8_t)next;
+            s->dirty = true;
+        } else if (selector && in.kind == RESONA_EVENT_CLICK) {
+            if (load_preset(s, s->preset_cursor)) {
+                char msg[24];
+                snprintf(msg, sizeof(msg), "LOADED P%02u", (unsigned)s->preset_cursor + 1u);
+                close_config(s);
+                set_toast(s, msg);
+            }
+        } else if (customize && in.kind == RESONA_EVENT_CLICK) {
+            save_preset(s, s->preset_cursor, nullptr, 0u);
+            char msg[24];
+            snprintf(msg, sizeof(msg), "SAVED P%02u", (unsigned)s->preset_cursor + 1u);
+            close_config(s);
+            set_toast(s, msg);
+        }
+        return;
+    }
     if (s->config_page == ConfigPage::Eq) {
         handle_eq_input(s, in);
         return;
@@ -1949,6 +2246,10 @@ static void handle_menu_input(AppState *s, const resona_event &in)
     if (in.kind != RESONA_EVENT_CLICK) return;
 
     switch (s->menu_row) {
+    case MENU_PRESETS:
+        s->preset_cursor = s->presets.active_preset & 0x0Fu;
+        set_config_page(s, ConfigPage::Presets);
+        break;
     case MENU_LATENCY: {
         const int32_t next_bf = (s->block_frames <= 64) ? 128 : (s->block_frames <= 128 ? 256 : 64);
         if (P->setting_set && P->setting_set(RESONA_SETTING_BLOCK_FRAMES, next_bf) == RESONA_OK) {
@@ -1977,6 +2278,7 @@ static void handle_menu_input(AppState *s, const resona_event &in)
         const uint8_t src = s->store.active_ch & 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];
         rebuild_audio_engine(s, false);
+        update_physical_led(s);
         close_config(s);
         set_toast(s, src == 0 ? "COPIED A -> B" : "COPIED B -> A");
         break;
@@ -2019,6 +2321,13 @@ static int init(void *state, const resona_platform *platform)
         }
     }
     validate_store(s->store);
+
+    if (!P->app_store_read || P->app_store_read(kPresetBankOffset, &s->presets, sizeof(s->presets)) != RESONA_OK) {
+        s->presets = {};
+    }
+    validate_presets(s->presets, s->store);
+    s->preset_cursor = s->presets.active_preset & 0x0Fu;
+    s->ch_banner_until_ms = 0u;
 
     s->focus = FOC_INPUT;
     s->in_menu = false;
@@ -2084,8 +2393,8 @@ static void apply_channel_param(AppState *s, uint8_t ch, uint8_t param_idx, int 
         cp.amp = next;
         if (ch == (s->store.active_ch & 1u)) {
             rebuild_audio_engine(s, false);
-            update_physical_led(s);
         }
+        update_physical_led(s);
         break;
     }
     case 1u:  // Gate tenths 0..800
@@ -2289,6 +2598,39 @@ static void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32
         send_state_sysex(s, port);
         break;
 
+    case 0x06u:  // GET_PRESETS
+        send_preset_list_sysex(s, port);
+        break;
+
+    case 0x07u: {  // SAVE_PRESET_NAMED: [idx(0..15), ascii...]
+        if (plen < 1u) break;
+        const uint8_t idx = pl[0] & 0x0Fu;
+        const char *nm = (plen > 1u) ? reinterpret_cast<const char *>(&pl[1]) : nullptr;
+        const size_t nm_len = (plen > 1u) ? (size_t)(plen - 1u) : 0u;
+        save_preset(s, idx, nm, nm_len);
+        set_toast(s, "PRESET SAVED");
+        send_state_sysex(s, port);
+        send_preset_list_sysex(s, port);
+        break;
+    }
+
+    case 0x08u: {  // LOAD_PRESET: [idx(0..15)]
+        if (plen < 1u) break;
+        if (load_preset(s, pl[0] & 0x0Fu)) {
+            set_toast(s, "PRESET LOADED");
+        }
+        send_state_sysex(s, port);
+        send_preset_list_sysex(s, port);
+        break;
+    }
+
+    case 0x09u: {  // DELETE_PRESET: [idx(0..15)]
+        if (plen < 1u) break;
+        delete_preset(s, pl[0] & 0x0Fu);
+        send_preset_list_sysex(s, port);
+        break;
+    }
+
     default:
         break;
     }
@@ -2344,6 +2686,7 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         const uint8_t src = (d2 < 64u) ? 0u : 1u;
         s->store.ch[src ^ 1u] = s->store.ch[src];
         rebuild_audio_engine(s, false);
+        update_physical_led(s);
         mark_dirty(s);
         set_toast(s, src == 0u ? "COPIED A -> B" : "COPIED B -> A");
     } else if (d1 == 16u) {
@@ -2359,6 +2702,13 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
         } else if ((d2 == 3u || d2 >= 96u) && !matching(s)) {
             start_match(s, 0u);  // B 基準で A を調整
         }
+    } else if (d1 == 17u) {
+        if (!matching(s) && load_preset(s, (uint8_t)(d2 & 0x0Fu))) {
+            set_toast(s, "PRESET LOADED");
+        }
+    } else if (d1 == 18u) {
+        save_preset(s, (uint8_t)(d2 & 0x0Fu), nullptr, 0u);
+        set_toast(s, "PRESET SAVED");
     } else if (d1 >= 20u && d1 <= 25u) {
         apply_ch_cc(s, s->store.active_ch, (uint8_t)(d1 - 20u), d2);
     } else if (d1 >= 30u && d1 <= 35u) {
@@ -2402,7 +2752,8 @@ static void event(void *state, const resona_app_event *ev)
             return;
         }
         if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_LONG) {
-            s->menu_row = MENU_LATENCY;
+            s->ch_banner_until_ms = 0u;
+            s->menu_row = MENU_PRESETS;
             set_config_page(s, ConfigPage::Menu);
             set_config_audio(s, true, s->store.config.bypass);
             return;
@@ -2410,6 +2761,11 @@ static void event(void *state, const resona_app_event *ev)
         if (s->muted) {
             if (in.input == RESONA_INPUT_CUSTOMIZE && in.kind == RESONA_EVENT_CLICK) toggle_mute(s);
             return;
+        }
+        if (s->ch_banner_until_ms > s->now_ms &&
+            (in.kind == RESONA_EVENT_TURN || in.kind == RESONA_EVENT_CLICK || in.kind == RESONA_EVENT_DOUBLE)) {
+            s->ch_banner_until_ms = 0u;
+            s->dirty = true;
         }
 
         if (in.input == RESONA_INPUT_SELECTOR) {
@@ -2517,9 +2873,11 @@ static void frame(void *state, uint32_t ms)
     advance_match(s, ms);
 
     if ((s->toast_until_ms && s->now_ms >= s->toast_until_ms && s->toast[0]) ||
-        (s->clip_until_ms && s->now_ms >= s->clip_until_ms)) {
+        (s->clip_until_ms && s->now_ms >= s->clip_until_ms) ||
+        (s->ch_banner_until_ms && s->now_ms >= s->ch_banner_until_ms)) {
         if (s->now_ms >= s->toast_until_ms) s->toast[0] = '\0';
         if (s->now_ms >= s->clip_until_ms) s->clip_until_ms = 0u;
+        if (s->ch_banner_until_ms && s->now_ms >= s->ch_banner_until_ms) s->ch_banner_until_ms = 0u;
         s->dirty = true;
     }
 
@@ -2530,7 +2888,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "0.9.2",
+    "org.nslab.liteamp-box", "LiteAmp", "0.9.3",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

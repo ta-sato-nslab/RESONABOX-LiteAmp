@@ -6,7 +6,7 @@
 #include "../src/app.cpp"
 
 namespace {
-unsigned char storage[512];
+unsigned char storage[4096];
 uint32_t stored_bytes = sizeof(storage);
 int sequence = 0, mute_sequence = 0, write_sequence = 0;
 int reboots = 0, graph_begins = 0, next_handle = 1;
@@ -34,6 +34,14 @@ uint32_t mock_geq_en = 0u;
 int8_t mock_geq_bands[5] = {0, 0, 0, 0, 0};
 int8_t mock_geq_level = 0;
 bool use_model_catalog = false;
+resona_rgb_config last_rgb{};
+int rgb_calls = 0;
+
+int mock_rgb_set(const resona_rgb_config *cfg) {
+    if (cfg) last_rgb = *cfg;
+    ++rgb_calls;
+    return RESONA_OK;
+}
 
 uint32_t graph_ticks = 400, effect_ticks = 100;
 
@@ -214,6 +222,7 @@ resona_platform platform() {
     p.global_eq_set = mock_geq_set;
     p.global_eq_get = mock_geq_get;
     p.midi_send = mock_midi_send;
+    p.rgb_set = mock_rgb_set;
     return p;
 }
 void send_midi_ev(AppState &s, std::initializer_list<uint8_t> bytes, uint32_t port = RESONA_MIDI_BLE) {
@@ -329,7 +338,7 @@ int main() {
         selector(s, RESONA_EVENT_LONG);
         assert(!s.in_menu && !s.muted);
         customize(s, RESONA_EVENT_LONG);
-        assert(s.in_menu && s.menu_row == MENU_LATENCY && !s.muted);
+        assert(s.in_menu && s.menu_row == MENU_PRESETS && !s.muted);
         clear_trace();
         const auto tone_a = s.store.ch[0], tone_b = s.store.ch[1];
         const auto focus = s.focus;
@@ -337,13 +346,13 @@ int main() {
         assert(same_tone(s.store.ch[0], tone_a) && same_tone(s.store.ch[1], tone_b));
         assert(params.empty());
         selector(s, RESONA_EVENT_TURN, 1);
-        assert(s.menu_row == MENU_AUDIO);
-        selector(s, RESONA_EVENT_TURN, -1);
         assert(s.menu_row == MENU_LATENCY);
+        selector(s, RESONA_EVENT_TURN, -1);
+        assert(s.menu_row == MENU_PRESETS);
         selector(s, RESONA_EVENT_TURN, -1);
         assert(s.menu_row == MENU_BACK);
         selector(s, RESONA_EVENT_TURN, 1);
-        assert(s.menu_row == MENU_LATENCY);
+        assert(s.menu_row == MENU_PRESETS);
         selector(s, RESONA_EVENT_LONG);
         assert(!s.in_menu);
         customize(s, RESONA_EVENT_LONG);
@@ -354,11 +363,11 @@ int main() {
         midi_mute(s);
         assert(s.muted && saw_param(post, 4, 1.0f) && reboots == 0);
         customize(s, RESONA_EVENT_LONG);
-        assert(s.in_menu && s.menu_row == MENU_LATENCY && s.muted);
+        assert(s.in_menu && s.menu_row == MENU_PRESETS && s.muted);
         assert(same_tone(s.store.ch[0], tone_a) && same_tone(s.store.ch[1], tone_b));
         customize(s, RESONA_EVENT_CLICK);
         selector(s, RESONA_EVENT_TURN, 1);
-        assert(s.in_menu && s.menu_row == MENU_AUDIO && s.muted);
+        assert(s.in_menu && s.menu_row == MENU_LATENCY && s.muted);
         customize(s, RESONA_EVENT_LONG);
         assert(!s.in_menu && s.muted);
         midi_mute(s);
@@ -785,6 +794,109 @@ int main() {
         assert(s.match_phase == MatchPhase::Done && saw_param(s.h_post, 17, 6.0f));
 
         use_model_catalog = false;
+    }
+    {
+        // v0.9.3: 16-Preset Management (Body Menu, MIDI CC 17/18, SysEx 0x06..0x09/0x12)
+        // & 1s Channel Switch Banner + Same-Amp CH B White LED
+        std::memset(storage, 0, sizeof(storage));
+        stored_bytes = 0u;
+        AppState s{};
+        setup(s, p, true);
+        update_physical_led(&s);
+
+        // setup(..., same=true) sets ch[0].amp == ch[1].amp == 0 (BuzzHigain), starts on CH A
+        assert(s.store.active_ch == 0u);
+        assert(!is_same_amp_ch_b(&s));
+        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(s.ch_banner_until_ms == 0u);
+
+        // Switch to CH B (same amp -> White LED + 1000ms banner immediately)
+        customize(s, RESONA_EVENT_CLICK);
+        assert(s.store.active_ch == 1u);
+        assert(is_same_amp_ch_b(&s));
+        assert(last_rgb.red == 255u && last_rgb.green == 255u && last_rgb.blue == 255u);
+        assert(s.ch_banner_until_ms == s.now_ms + kChBannerMs);
+
+        // Stays up before 1000ms, expires at 1000ms
+        frame(&s, 950u);
+        assert(s.ch_banner_until_ms > s.now_ms);
+        frame(&s, 60u);
+        assert(s.ch_banner_until_ms == 0u);
+
+        // Switch back to CH A -> BuzzHigain LED + banner, dismissed immediately on knob turn
+        customize(s, RESONA_EVENT_CLICK);
+        assert(s.store.active_ch == 0u);
+        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(s.ch_banner_until_ms > s.now_ms);
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.ch_banner_until_ms == 0u);
+
+        // Different amp on CH A (2=JetDrive) vs CH B (0=BuzzHigain) -> FadeOut then CH B uses amp 0 color
+        send_midi_ev(s, {0xB0, 30, 2});
+        customize(s, RESONA_EVENT_CLICK);
+        frame(&s, 25u);
+        assert(s.store.active_ch == 1u);
+        assert(!is_same_amp_ch_b(&s));
+        assert(last_rgb.red == kAmps[0].r && last_rgb.green == kAmps[0].g && last_rgb.blue == kAmps[0].b);
+        assert(s.ch_banner_until_ms > s.now_ms);
+        // Changing inactive CH A amp via MIDI dynamically turns active CH B LED white when matched
+        send_midi_ev(s, {0xB0, 30, 0});
+        assert(is_same_amp_ch_b(&s));
+        assert(last_rgb.red == 255u && last_rgb.green == 255u && last_rgb.blue == 255u);
+
+        // Presets preserve common config (EQ) and slot_map when loading 2ch tone
+        s.store.config.eq[0] = 140;
+        s.store.slot_map.amp_slot[0] = 12u;
+        s.store.ch[0].input_half = -6;
+        s.store.cab = 2u;
+        send_midi_ev(s, {0xB0, 18, 1});  // CC 18 Save slot index 1 (P02)
+        assert(s.presets.slots[1].valid == 1u && s.presets.active_preset == 1u);
+
+        // Modify live tone & common EQ, then load P01 (slot 0) via body PRESETS menu
+        s.store.ch[0].amp = 3u;
+        s.store.ch[0].input_half = 10;
+        s.store.cab = 0u;
+        s.store.config.eq[0] = 200;
+        customize(s, RESONA_EVENT_LONG);
+        assert(s.in_menu && s.menu_row == MENU_PRESETS);
+        selector(s, RESONA_EVENT_CLICK);  // open PRESETS page
+        assert(s.config_page == ConfigPage::Presets && s.preset_cursor == 1u);
+        selector(s, RESONA_EVENT_TURN, -1); // move to P01
+        selector(s, RESONA_EVENT_CLICK);    // load P01 & exit menu
+        assert(!s.in_menu && s.presets.active_preset == 0u);
+        assert(s.store.ch[0].amp == 5u && s.store.cab == 1u);
+        assert(s.store.config.eq[0] == 200 && s.store.slot_map.amp_slot[0] == 12u);
+
+        // MIDI CC 17 recalls P02
+        send_midi_ev(s, {0xB0, 17, 1});
+        assert(s.presets.active_preset == 1u && s.store.ch[0].input_half == -6 && s.store.cab == 2u);
+
+        // SysEx 0x07 SAVE_PRESET_NAMED ("LEAD DRIVE" -> slot 3) -> replies 0x11 state & 0x12 preset list
+        sent_midi.clear();
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x07, 3, 'L','E','A','D',' ','D','R','I','V','E', 0xF7});
+        assert(s.presets.slots[3].valid == 1u && s.presets.active_preset == 3u);
+        assert(sent_midi.size() == 2 && sent_midi[0][4] == 0x11 && sent_midi[1][4] == 0x12);
+        uint8_t st_dec[80]{};
+        unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, st_dec, sizeof(st_dec));
+        assert(st_dec[15] == 3u);
+        uint8_t pl_dec[270]{};
+        const size_t pl_len = unpack7_decode(&sent_midi[1][5], sent_midi[1].size() - 6, pl_dec, sizeof(pl_dec));
+        assert(pl_len == 257u && pl_dec[0] == 3u);
+        const uint8_t *slot3 = &pl_dec[1u + 3u * 16u];
+        assert(slot3[0] == 1u && std::memcmp(&slot3[4], "LEAD DRIVE", 10) == 0);
+
+        // Reboot persistence check for presets
+        AppState s_reboot{};
+        setup(s_reboot, p, false);
+        assert(s_reboot.presets.active_preset == 3u && s_reboot.presets.slots[3].valid == 1u);
+        assert(std::memcmp(s_reboot.presets.slots[3].name, "LEAD DRIVE", 10) == 0);
+
+        // SysEx 0x09 DELETE_PRESET (slot 3) & verify empty slot 15 cannot be loaded
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x09, 3, 0xF7});
+        assert(s.presets.slots[3].valid == 0u);
+        const uint8_t before_ap = s.presets.active_preset;
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x08, 15, 0xF7});
+        assert(s.presets.active_preset == before_ap);
     }
     assert(reboots == 0);
 }

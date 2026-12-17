@@ -243,6 +243,21 @@ PC 版の「左右端メーター＋上段 AMP/CAB＋中段ノブ一列＋下段
 - 本体 `GAIN MATCH` 画面を 3 行（`MATCH B TO A` / `MATCH A TO B` / `MATCH TRIM CLEAR`）に変更し、どちらのチャンネルを基準にするか選択可能に。
 - `LiteAmp Post 0.9.1` で `P_MATCH_COMMAND` に `3`（A基準→Bを±18 dB補正）と `6`（B基準→Aを±18 dB補正）を実装。
 - MIDI `CC 16`（`64..95`: B調整、`96..127`: A調整）と `STATE_SNAPSHOT` の `raw[7]` によるリアルタイム状態同期を追加。HTML ユーティリティでも同様に本体処理を呼び出し、USB オーディオ併用時は対象 CH の `OUTPUT` 設定値自体を更新できるようにした。
+### LiteAmp 0.9.3 16プリセット管理・チャンネル切替オーバーレイ・同一アンプ CH B 識別表示
+- **16プリセット管理（`P01..P16`）**:
+  - 2チャンネル分パラメータ（CH A / CH B の Amp/Gate/Input/Output/Color/Delay）、共有 Cab、アクティブ CH、および 12 文字 ASCII プリセット名のみを保持するプリセットバンクを導入（4-Band EQ・スロットマッピング・システム設定は共通維持）。
+  - `app_store` オフセット `256`（計 4096 B 中、後方互換維持）に永続化し、`SETTINGS > PRESETS`（3行/ページ、Enc1 クリックで呼出、Enc2 クリックで上書き保存）、MIDI `CC 17` / `CC 18`、カスタム SysEx `0x06..0x09` / `0x12`、HTML ユーティリティ（JSON エクスポート/インポート含む）に対応。
+- **1秒チャンネル切替オーバーレイ**:
+  - CH A/B 切替時に中央へ大きな `CH A` / `CH B`＋アンプ名バナーを 1000 ms 表示（エンコーダの回転・押下で即座に非表示）。
+- **同一アンプ CH B 時の白色強調**:
+  - CH A と CH B で同一アンプが選択されており、かつ CH B がアクティブなとき、切替オーバーレイおよび本体物理 RGB LED を白色 `(255, 255, 255)` にする（メイン画面の CH B アクセント色は元アンプ色を維持）。
+
+### LiteAmp Post 0.9.2 無音時の DC オフセット & 23.9 kHz 発振対策
+- **現象**: 無入力・ノイズゲート動作状態でも、Output メーター下部が反応し可聴外発振（`23,915.8 Hz` 約 `-42 dBFS`、`Factory Cabinet` の `HIGH CUT = 1.0` 起因）および `CAB OFF` 時の直流オフセット（約 `-43.6 dBFS`、NAM 無音出力バイアス起因）が残っていた。
+- **対策**:
+  - `LiteAmp Post`（`0.9.2`）の入口へ **10 Hz 1次 DC ブロッカー** と **18 kHz 2次 Butterworth LPF** を常設し、DC オフセットとナイキスト直下の発振を `-120 dBFS` 以下へ遮断。
+  - `LiteAmp Box` 側の `init_flat_cab()` でも `HIGH CUT` を `1.0f` → `0.92f` へ下げ、`Factory Cabinet` 自身のナイキスト境界発振を抑止。
+
 ### 運用スクリプト
 - [use-liteamp.ps1](../scripts/use-liteamp.ps1): LiteAmp Box を起動
 - [use-factory.ps1](../scripts/use-factory.ps1): 純正Appに復帰（スマホ Lab Control / 通常プリセット運用）

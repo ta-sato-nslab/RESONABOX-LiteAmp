@@ -280,7 +280,7 @@ export function openDemoTransport({ onMessage } = {}) {
 
   const state = {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false, sharedPre: true, graphReady: true,
-    cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1,
+    cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1, activePreset: 0,
     ch: [
       { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
       { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
@@ -291,6 +291,13 @@ export function openDemoTransport({ onMessage } = {}) {
     global: { volume: 100, bypass: false, inputGain: 0, loopback: false, usbVolume: 100, btEnable: true, btVolume: 100, midiChannel: 0, blockFrames: 64 },
     globalEq: { enabled: false, bands: [0, 0, 0, 0, 0], level: 0 },
   };
+  const presets = Array.from({ length: 16 }, (_, i) => ({
+    valid: i === 0,
+    cab: state.cab,
+    activeCh: state.activeCh,
+    name: i === 0 ? 'INIT' : `PRESET ${String(i + 1).padStart(2, '0')}`,
+    ch: state.ch.map((c) => ({ ...c })),
+  }));
   let upload = null;
 
   const buildSnapshot = () => {
@@ -310,6 +317,7 @@ export function openDemoTransport({ onMessage } = {}) {
       raw[o + 4] = state.ch[c].outNorm;
       raw[o + 5] = state.ch[c].colorPct + 100;
       raw[o + 6] = state.ch[c].delayPct;
+      raw[o + 7] = c === 0 ? (state.activePreset & 0x0f) : 0;
     }
     for (let i = 0; i < 10; i++) dv.setInt16(24 + i * 2, state.eq[i], true);
     state.ampSlots.forEach((v, i) => { raw[44 + i] = v; });
@@ -329,6 +337,49 @@ export function openDemoTransport({ onMessage } = {}) {
     return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x11, ...pack7(raw), 0xf7]);
   };
 
+  const buildPresetList = () => {
+    const raw = new Uint8Array(257);
+    raw[0] = state.activePreset & 0x0f;
+    presets.forEach((p, i) => {
+      const off = 1 + i * 16;
+      raw[off] = p.valid ? 1 : 0;
+      raw[off + 1] = p.activeCh & 1;
+      raw[off + 2] = p.cab;
+      raw[off + 3] = (p.ch[0].amp & 0x0f) | ((p.ch[1].amp & 0x0f) << 4);
+      const clean = String(p.name ?? '').slice(0, 12);
+      for (let j = 0; j < clean.length; j++) raw[off + 4 + j] = clean.charCodeAt(j) & 0x7f;
+    });
+    return Uint8Array.from([...LITEAMP_SYSEX_HEAD, 0x12, ...pack7(raw), 0xf7]);
+  };
+
+  const savePresetSlot = (idx, nameBytes = null) => {
+    const i = idx & 0x0f;
+    const p = presets[i];
+    p.valid = true;
+    p.cab = state.cab;
+    p.activeCh = state.activeCh & 1;
+    p.ch = state.ch.map((c) => ({ ...c }));
+    if (nameBytes && nameBytes.length > 0) {
+      const txt = Array.from(nameBytes, (b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '')).join('').trimEnd().slice(0, 12);
+      if (txt) p.name = txt;
+      else if (!p.name) p.name = `PRESET ${String(i + 1).padStart(2, '0')}`;
+    } else if (!p.name) {
+      p.name = `PRESET ${String(i + 1).padStart(2, '0')}`;
+    }
+    state.activePreset = i;
+  };
+
+  const loadPresetSlot = (idx) => {
+    const i = idx & 0x0f;
+    const p = presets[i];
+    if (!p.valid) return false;
+    state.ch = p.ch.map((c) => ({ ...c }));
+    state.cab = p.cab;
+    state.activeCh = p.activeCh & 1;
+    state.activePreset = i;
+    return true;
+  };
+
   const emit = (bytes) => queueMicrotask(() => onMessage?.(bytes));
   const le16 = (n) => [n & 0xff, (n >> 8) & 0xff];
   const le32 = (n) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >> 24) & 0xff];
@@ -345,7 +396,7 @@ export function openDemoTransport({ onMessage } = {}) {
     };
     if (op === 0x01) {
       const str = (t) => { const b = enc(t); return [b.length, ...b]; };
-      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('0.9.1'), ...str('')]));
+      return reply(0, Uint8Array.from([1, 1, ...str('1.06 (demo)'), ...str('org.nslab.liteamp-box'), ...str('LiteAmp'), ...str('0.9.3'), ...str('')]));
     }
     if (op === 0xa3) {
       const sub = pl[0], d = pl.subarray(1);
@@ -455,11 +506,36 @@ export function openDemoTransport({ onMessage } = {}) {
           state.globalEq.enabled = dec[0] !== 0;
           for (let i = 0; i < 5; i++) state.globalEq.bands[i] = dec[1 + i] - 30;
           state.globalEq.level = dec[6] - 24;
+        } else if (cmd === 0x06) {
+          emit(buildPresetList());
+          return;
+        } else if (cmd === 0x07 && pl.length >= 1) {
+          savePresetSlot(pl[0], pl.subarray(1));
+          emit(buildSnapshot());
+          emit(buildPresetList());
+          return;
+        } else if (cmd === 0x08 && pl.length >= 1) {
+          loadPresetSlot(pl[0]);
+          emit(buildSnapshot());
+          emit(buildPresetList());
+          return;
+        } else if (cmd === 0x09 && pl.length >= 1) {
+          const i = pl[0] & 0x0f;
+          presets[i].valid = false;
+          presets[i].name = `PRESET ${String(i + 1).padStart(2, '0')}`;
+          emit(buildPresetList());
+          return;
         }
         emit(buildSnapshot());
         return;
       }
-      if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 15) {
+      if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 17) {
+        loadPresetSlot(bytes[2]);
+        emit(buildSnapshot());
+      } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 18) {
+        savePresetSlot(bytes[2]);
+        emit(buildSnapshot());
+      } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 15) {
         const src = bytes[2] < 64 ? 0 : 1;
         state.ch[src ^ 1] = { ...state.ch[src] };
         emit(buildSnapshot());
