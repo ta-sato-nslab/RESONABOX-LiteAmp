@@ -545,12 +545,29 @@ int main() {
         assert(s.config_page == ConfigPage::Match);
         s.in_level = 5;
         clear_trace();
+        // 1. Row 0: MATCH B TO A (ApplyBtoA = 3.0f)
         selector(s, RESONA_EVENT_CLICK);
         for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
-        assert(s.match_phase == MatchPhase::Done);
+        assert(s.match_phase == MatchPhase::Done && s.match_target_ch == 1u);
         assert(saw_param(post, 16, 0.0f) && saw_param(post, 16, 1.0f));
         assert(saw_param(post, 17, 1.0f) && saw_param(post, 17, 2.0f));
         assert(saw_param(post, 17, 3.0f) && saw_param(post, 17, 5.0f));
+        // 2. Row 1: MATCH A TO B (ApplyAtoB = 6.0f)
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.match_row == 1u);
+        clear_trace();
+        selector(s, RESONA_EVENT_CLICK);
+        for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
+        assert(s.match_phase == MatchPhase::Done && s.match_target_ch == 0u);
+        assert(saw_param(post, 17, 6.0f) && !saw_param(post, 17, 3.0f));
+        // 3. Row 2: CLEAR (4.0f)
+        selector(s, RESONA_EVENT_TURN, 1);
+        assert(s.match_row == 2u);
+        clear_trace();
+        selector(s, RESONA_EVENT_CLICK);
+        assert(s.match_phase == MatchPhase::Ready && saw_param(post, 17, 4.0f));
+        // Back to Row 0, re-run & cancel with long press
+        selector(s, RESONA_EVENT_TURN, -2);
         clear_trace();
         selector(s, RESONA_EVENT_CLICK);
         frame(&s, 32);
@@ -754,6 +771,18 @@ int main() {
         geq_ev.u.midi.len = static_cast<uint32_t>(geq_msg.size());
         event(&s, &geq_ev);
         assert(mock_geq_en == 0u && mock_geq_bands[0] == 5 && mock_geq_bands[1] == -5 && mock_geq_level == 3);
+
+        // 7. MIDI CC #16 による GainMatch 起動 (A基準=64, B基準=127) と raw[7] 状態反映
+        s.in_level = 5;
+        send_midi_ev(s, {0xB0, 16, 127});  // MATCH A TO B (target=0)
+        assert(s.match_phase == MatchPhase::WaitA && s.match_target_ch == 0u);
+        sent_midi.clear();
+        send_midi_ev(s, {0xF0, 0x7D, 0x4C, 0x41, 0x01, 0xF7});
+        uint8_t dec2[80]{};
+        unpack7_decode(&sent_midi[0][5], sent_midi[0].size() - 6, dec2, sizeof(dec2));
+        assert((dec2[7] & 0x0Fu) == static_cast<uint8_t>(MatchPhase::WaitA) && ((dec2[7] >> 4) & 1u) == 0u);
+        for (int i = 0; i < 260 && s.match_phase != MatchPhase::Done; ++i) frame(&s, 32);
+        assert(s.match_phase == MatchPhase::Done && saw_param(s.h_post, 17, 6.0f));
 
         use_model_catalog = false;
     }

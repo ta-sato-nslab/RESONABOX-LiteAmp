@@ -238,6 +238,11 @@ PC 版の「左右端メーター＋上段 AMP/CAB＋中段ノブ一列＋下段
 - 全パラメータ（CH A/B、Shared Cab、Mute、4-Band EQ、Global Settings、Global 5-Band EQ）を MIDI CC / PC およびカスタム SysEx (`F0 7D 4C 41`) に対応（詳細は [liteamp-midi.md](liteamp-midi.md)）。
 - 実機 30 スロットの NAM / IR を動的にスキャンし、実機画面表示名・任意枠へのアサイン・`Bass` / `Vintage` 名称連動補正に対応。
 - HTML ユーティリティ（`web/`）と起動スクリプト（[start-utility.ps1](../scripts/start-utility.ps1)）を追加。USB MIDI / Chrome Web Bluetooth BLE-MIDI で接続し、ブラウザ完結の `.nam` 変換と IR ゲインマッチ＋FFT 比較、実機スロット直接書き込みが可能。
+
+### LiteAmp 0.9.2 / Post 0.9.1 Auto Gain Match 2通り基準選択対応
+- 本体 `GAIN MATCH` 画面を 3 行（`MATCH B TO A` / `MATCH A TO B` / `MATCH TRIM CLEAR`）に変更し、どちらのチャンネルを基準にするか選択可能に。
+- `LiteAmp Post 0.9.1` で `P_MATCH_COMMAND` に `3`（A基準→Bを±18 dB補正）と `6`（B基準→Aを±18 dB補正）を実装。
+- MIDI `CC 16`（`64..95`: B調整、`96..127`: A調整）と `STATE_SNAPSHOT` の `raw[7]` によるリアルタイム状態同期を追加。HTML ユーティリティでも同様に本体処理を呼び出し、USB オーディオ併用時は対象 CH の `OUTPUT` 設定値自体を更新できるようにした。
 ### 運用スクリプト
 - [use-liteamp.ps1](../scripts/use-liteamp.ps1): LiteAmp Box を起動
 - [use-factory.ps1](../scripts/use-factory.ps1): 純正Appに復帰（スマホ Lab Control / 通常プリセット運用）

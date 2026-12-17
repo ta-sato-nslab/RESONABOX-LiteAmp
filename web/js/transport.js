@@ -280,7 +280,7 @@ export function openDemoTransport({ onMessage } = {}) {
 
   const state = {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false, sharedPre: true, graphReady: true,
-    cab: 1, blockFrames: 64,
+    cab: 1, blockFrames: 64, matchPhase: 0, matchTargetCh: 1,
     ch: [
       { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
       { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
@@ -301,6 +301,7 @@ export function openDemoTransport({ onMessage } = {}) {
     raw[2] = state.cab;
     raw[3] = state.blockFrames <= 64 ? 0 : (state.blockFrames <= 128 ? 1 : 2);
     raw[4] = 4; raw[5] = 5; raw[6] = 74;
+    raw[7] = (state.matchPhase & 0x0f) | ((state.matchTargetCh & 1) << 4);
     for (let c = 0; c < 2; c++) {
       const o = 8 + c * 8;
       raw[o] = state.ch[c].amp;
@@ -462,6 +463,18 @@ export function openDemoTransport({ onMessage } = {}) {
         const src = bytes[2] < 64 ? 0 : 1;
         state.ch[src ^ 1] = { ...state.ch[src] };
         emit(buildSnapshot());
+      } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 16) {
+        const v = bytes[2];
+        if (v === 0) { state.matchPhase = 6; emit(buildSnapshot()); }
+        else if (v === 1) { state.matchPhase = 0; emit(buildSnapshot()); }
+        else if (v >= 2) {
+          state.matchTargetCh = (v === 2 || (v >= 64 && v <= 95)) ? 1 : 0;
+          state.matchPhase = 1; state.activeCh = 0; emit(buildSnapshot());
+          setTimeout(() => { if (state.matchPhase === 1) { state.matchPhase = 2; emit(buildSnapshot()); } }, 250);
+          setTimeout(() => { if (state.matchPhase === 2) { state.matchPhase = 3; state.activeCh = 1; emit(buildSnapshot()); } }, 700);
+          setTimeout(() => { if (state.matchPhase === 3) { state.matchPhase = 4; emit(buildSnapshot()); } }, 950);
+          setTimeout(() => { if (state.matchPhase === 4) { state.matchPhase = 5; emit(buildSnapshot()); } }, 1400);
+        }
       } else if ((bytes[0] & 0xf0) === 0xb0 && bytes[1] === 102) {
         emit(buildSnapshot());
       }

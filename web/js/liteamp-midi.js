@@ -82,6 +82,32 @@ export function unpack7(data) {
   return Uint8Array.from(out);
 }
 
+export const MATCH_PHASES = [
+  '待機中',
+  'CH A を準備してください...',
+  'CH A 計測中（フレーズを演奏）',
+  'CH B へ切替中...',
+  'CH B 計測中（同じフレーズを演奏）',
+  '計測完了',
+  '計測失敗（入力/出力を確認）',
+];
+
+export function dbToOutputNorm(db) {
+  if (!Number.isFinite(db) || db <= -95.5) return 0;
+  if (db >= 24.0) return 100;
+  let x;
+  if (db < -24.0) {
+    const amp = Math.pow(10, db / 20);
+    const amp24 = Math.pow(10, -24 / 20);
+    x = 0.20 * (amp / amp24);
+  } else if (db <= 0.0) {
+    x = 0.20 + (db + 24.0) / 40.0;
+  } else {
+    x = 0.80 + db / 120.0;
+  }
+  return Math.max(0, Math.min(100, Math.round(x * 100)));
+}
+
 export function outputNormToDb(normPct) {
   if (normPct <= 0) return -96.0;
   const x = normPct * 0.01;
@@ -162,6 +188,8 @@ export function decodeLiteAmpSysEx(bytes) {
     inLevel: raw[4],
     outLevel: raw[5],
     cpuPct: raw[6],
+    matchPhase: raw[7] & 0x0f,
+    matchTargetCh: (raw[7] >> 4) & 1,
     ch: [readCh(8), readCh(16)],
     eq,
     ampSlots: Array.from(raw.subarray(44, 51)),

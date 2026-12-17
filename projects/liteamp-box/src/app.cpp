@@ -97,7 +97,7 @@ enum MenuRow : uint8_t {
 
 enum class ConfigPage : uint8_t { Menu, Eq, Match };
 enum class MatchPhase : uint8_t { Ready, WaitA, SampleA, WaitB, SampleB, Done, Failed };
-enum class MatchCommand : uint8_t { Cancel, StartA, StartB, Apply, Clear, Pause };
+enum class MatchCommand : uint8_t { Cancel = 0, StartA = 1, StartB = 2, ApplyBtoA = 3, Clear = 4, Pause = 5, ApplyAtoB = 6 };
 
 static constexpr uint32_t kConfigMagic = 0x4C414331u;
 static constexpr uint32_t kPostEqEnable = 5u;
@@ -219,7 +219,8 @@ struct AppState {
     uint8_t eq_row;
     MatchPhase match_phase;
     uint8_t match_return_ch;
-    bool match_clear_selected;
+    uint8_t match_row;       // 0: MATCH B TO A, 1: MATCH A TO B, 2: CLEAR
+    uint8_t match_target_ch; // 1: A基準でB調整, 0: B基準でA調整
     uint32_t match_started;
     uint32_t match_signal_ms;
     bool muted;
@@ -649,7 +650,7 @@ static void send_state_sysex(AppState *s, uint32_t port)
     raw[4] = s->in_level;
     raw[5] = s->out_level;
     raw[6] = s->cpu_pct > 127u ? 127u : s->cpu_pct;
-    raw[7] = 0u;
+    raw[7] = (uint8_t)(((uint8_t)s->match_phase & 0x0Fu) | ((s->match_target_ch & 1u) << 4));
 
     for (int c = 0; c < 2; ++c) {
         uint8_t *p = &raw[8 + c * 8];
@@ -980,11 +981,15 @@ static void rebuild_audio_engine(AppState *s, bool force_recreate)
 
     if (!s->h_post) {
         g_fx.clear_error();
-        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
+        s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.1");
         if (!s->h_post) {
             char message[64];
-            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.0 unavailable (%d)", g_fx.error());
+            snprintf(message, sizeof(message), "LiteAmp: Post 0.9.1 unavailable (%d)", g_fx.error());
             P->log(message);
+            g_fx.clear_error();
+            s->h_post = g_fx.pack("org.nslab.liteamp-post", "0.9.0");
+        }
+        if (!s->h_post && (g_fx.error() == RESONA_ERR_PACK_VERSION || g_fx.error() == RESONA_ERR_PACK_ID)) {
             g_fx.clear_error();
             s->h_post = g_fx.pack("org.nslab.liteamp-post", "1.1.3");
         }
@@ -1205,10 +1210,13 @@ static int send_match(AppState *s, MatchCommand command)
 
 static void stop_match(AppState *s, bool apply)
 {
-    const int rc = send_match(s, apply ? MatchCommand::Apply : MatchCommand::Cancel);
+    const MatchCommand cmd = apply
+        ? (s->match_target_ch == 1u ? MatchCommand::ApplyBtoA : MatchCommand::ApplyAtoB)
+        : MatchCommand::Cancel;
+    const int rc = send_match(s, cmd);
     s->match_phase = apply && rc == RESONA_OK ? MatchPhase::Done : MatchPhase::Failed;
     switch_channel(s, s->match_return_ch);
-    s->dirty = true;
+    mark_dirty(s);
 }
 
 static void set_config_page(AppState *s, ConfigPage page)
@@ -1228,19 +1236,20 @@ static void close_config(AppState *s)
     if (set_config_audio(s, false, s->store.config.bypass)) set_config_page(s, ConfigPage::Menu);
 }
 
-static void start_match(AppState *s)
+static void start_match(AppState *s, uint8_t target_ch)
 {
+    s->match_target_ch = target_ch & 1u;
     if (!s->graph_ready || !s->config_post || !P->meters ||
         s->store.ch[0].out_norm == 0u || s->store.ch[1].out_norm == 0u) {
         s->match_phase = MatchPhase::Failed;
-        s->dirty = true;
+        mark_dirty(s);
         return;
     }
     s->match_return_ch = s->store.active_ch;
     s->match_started = s->now_ms;
     s->match_phase = MatchPhase::WaitA;
     switch_channel(s, 0u);
-    s->dirty = true;
+    mark_dirty(s);
 }
 
 static void advance_match(AppState *s, uint32_t ms)
@@ -1261,7 +1270,7 @@ static void advance_match(AppState *s, uint32_t ms)
             s->match_started = s->now_ms;
             s->match_signal_ms = 0u;
             s->match_phase = channel_b ? MatchPhase::SampleB : MatchPhase::SampleA;
-            s->dirty = true;
+            mark_dirty(s);
         }
         return;
     }
@@ -1280,7 +1289,7 @@ static void advance_match(AppState *s, uint32_t ms)
             s->match_started = s->now_ms;
             s->match_phase = MatchPhase::WaitB;
             switch_channel(s, 1u);
-            s->dirty = true;
+            mark_dirty(s);
         }
     }
 }
@@ -1597,22 +1606,37 @@ static void draw_eq_settings(const resona_ui *ui, const AppState *s, uint16_t ac
 
 static void draw_match_settings(const resona_ui *ui, const AppState *s, uint16_t accent)
 {
-    draw_config_frame(ui, accent, "AUTO GAIN MATCH", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT");
-    const char *status = "PLAY THE SAME PHRASE";
-    switch (s->match_phase) {
-    case MatchPhase::WaitA: status = "GET READY FOR CH A"; break;
-    case MatchPhase::SampleA: status = "CH A  PLAY NOW"; break;
-    case MatchPhase::WaitB: status = "GET READY FOR CH B"; break;
-    case MatchPhase::SampleB: status = "CH B  REPEAT PHRASE"; break;
-    case MatchPhase::Done: status = "MEASUREMENT DONE"; break;
-    case MatchPhase::Failed: status = "CHECK INPUT / OUTPUT"; break;
-    default: break;
+    draw_config_frame(ui, accent, "GAIN MATCH", "E1 TURN/CLICK   HOLD E1 OR E2 TO EXIT");
+    if (matching(s)) {
+        const char *status = "MEASURING";
+        switch (s->match_phase) {
+        case MatchPhase::WaitA: status = "GET READY FOR CH A"; break;
+        case MatchPhase::SampleA: status = "CH A  PLAY NOW"; break;
+        case MatchPhase::WaitB: status = "GET READY FOR CH B"; break;
+        case MatchPhase::SampleB: status = "CH B  REPEAT PHRASE"; break;
+        default: break;
+        }
+        ui->text(ui->ctx, 30, 56, 2u, rgb565(245, 248, 255), status);
+        const char *target = (s->match_target_ch == 1u)
+            ? "TARGET: ADJUST B TO A"
+            : "TARGET: ADJUST A TO B";
+        ui->text(ui->ctx, 30, 92, 1u, accent, target);
+        return;
     }
-    ui->text(ui->ctx, 30, 52, 2u, rgb565(245, 248, 255), status);
-    if (!matching(s)) {
-        draw_config_row(ui, accent, 1u, !s->match_clear_selected, "MEASURE A AND B", "START");
-        draw_config_row(ui, accent, 2u, s->match_clear_selected, "MATCH TRIM", "CLEAR");
+
+    const char *badge = nullptr;
+    if (s->match_phase == MatchPhase::Done) badge = "DONE";
+    else if (s->match_phase == MatchPhase::Failed) badge = "FAILED";
+    if (badge) {
+        const int32_t bx = 296 - static_cast<int32_t>(strlen(badge)) * 12;
+        ui->text(ui->ctx, bx, 21, 2u,
+                 s->match_phase == MatchPhase::Done ? rgb565(40, 224, 165) : rgb565(255, 80, 96),
+                 badge);
     }
+
+    draw_config_row(ui, accent, 0u, s->match_row == 0u, "MATCH B TO A", "ADJ B");
+    draw_config_row(ui, accent, 1u, s->match_row == 1u, "MATCH A TO B", "ADJ A");
+    draw_config_row(ui, accent, 2u, s->match_row == 2u, "MATCH TRIM", "CLEAR");
 }
 
 static void draw_config_menu(const resona_ui *ui, const AppState *s, uint16_t accent)
@@ -1898,15 +1922,19 @@ static void handle_menu_input(AppState *s, const resona_event &in)
     if (in.input != RESONA_INPUT_SELECTOR) return;
     if (s->config_page == ConfigPage::Match) {
         if (matching(s)) return;
-        if (in.kind == RESONA_EVENT_TURN && (in.value % 2)) {
-            s->match_clear_selected = !s->match_clear_selected;
+        if (in.kind == RESONA_EVENT_TURN) {
+            int next = ((int)s->match_row + in.value) % 3;
+            if (next < 0) next += 3;
+            s->match_row = (uint8_t)next;
             s->dirty = true;
         } else if (in.kind == RESONA_EVENT_CLICK) {
-            if (s->match_clear_selected) {
-                if (send_match(s, MatchCommand::Clear) == RESONA_OK) s->match_phase = MatchPhase::Ready;
-                s->dirty = true;
+            if (s->match_row == 2u) {
+                if (send_match(s, MatchCommand::Clear) == RESONA_OK) {
+                    s->match_phase = MatchPhase::Ready;
+                    mark_dirty(s);
+                }
             } else {
-                start_match(s);
+                start_match(s, s->match_row == 0u ? 1u : 0u);
             }
         }
         return;
@@ -1941,7 +1969,7 @@ static void handle_menu_input(AppState *s, const resona_event &in)
     case MENU_GAIN_MATCH:
         if (s->config_post) {
             s->match_phase = MatchPhase::Ready;
-            s->match_clear_selected = false;
+            s->match_row = 0u;
             set_config_page(s, ConfigPage::Match);
         }
         break;
@@ -2326,8 +2354,10 @@ static void handle_midi_event(AppState *s, const resona_app_event *ev)
                 s->match_phase = MatchPhase::Ready;
                 mark_dirty(s);
             }
-        } else if (d2 >= 64u && !matching(s)) {
-            start_match(s);
+        } else if ((d2 == 2u || (d2 >= 64u && d2 <= 95u)) && !matching(s)) {
+            start_match(s, 1u);  // A 基準で B を調整
+        } else if ((d2 == 3u || d2 >= 96u) && !matching(s)) {
+            start_match(s, 0u);  // B 基準で A を調整
         }
     } else if (d1 >= 20u && d1 <= 25u) {
         apply_ch_cc(s, s->store.active_ch, (uint8_t)(d1 - 20u), d2);
@@ -2500,7 +2530,7 @@ static void frame(void *state, uint32_t ms)
 
 static const resona_app kApp = {
     RESONA_PLATFORM_VERSION, sizeof(resona_app),
-    "org.nslab.liteamp-box", "LiteAmp", "0.9.1",
+    "org.nslab.liteamp-box", "LiteAmp", "0.9.2",
     sizeof(AppState), 16384u,
     init, event, frame,
 };

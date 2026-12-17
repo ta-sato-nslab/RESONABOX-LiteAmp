@@ -42,7 +42,7 @@ const resona_param kParams[P_COUNT] = {
     {"PEAK2 DB", -12, 12, 0, "dB"},
     {"PEAK2 Q", 0.3f, 8, 1, ""},
     {"MATCH CH", 0, 1, 0, ""},
-    {"MATCH CMD", 0, 5, 0, ""},
+    {"MATCH CMD", 0, 6, 0, ""},
 };
 
 struct Biquad {
@@ -251,15 +251,22 @@ static void apply_param(State &st, uint32_t idx, float val)
             st.match_energy[cmd-1] = 0;
             st.match_samples[cmd-1] = 0;
         }
-        if (cmd == 3) {
+        if (cmd == 3 || cmd == 6) {
             st.match_record = -1;
             const uint32_t minimum = (uint32_t)(st.sample_rate * 0.3f);
             if (st.match_samples[0] >= minimum && st.match_samples[1] >= minimum) {
                 const float ratio = (float)((st.match_energy[0] / st.match_samples[0]) /
                                             (st.match_energy[1] / st.match_samples[1]));
                 const float diff = 3.01029996f * resona_log2f(ratio);
-                st.match_db[0] = diff > 0 ? -clampf(diff, 0, 18) : 0;
-                st.match_db[1] = diff < 0 ? -clampf(-diff, 0, 18) : 0;
+                if (cmd == 3) {
+                    // A 基準で B を調整
+                    st.match_db[0] = 0.0f;
+                    st.match_db[1] = clampf(diff, -18.0f, 18.0f);
+                } else {
+                    // B 基準で A を調整
+                    st.match_db[0] = clampf(-diff, -18.0f, 18.0f);
+                    st.match_db[1] = 0.0f;
+                }
             }
         }
         if (cmd == 4) {
@@ -541,7 +548,7 @@ void process(void *s, const float *const *inputs, float *const *outputs, uint32_
 
 const resona_module kModule = {
     RESONA_MODULE_ABI, sizeof(resona_module),
-    "org.nslab.liteamp-post", "LiteAmp Post", "0.9.0",
+    "org.nslab.liteamp-post", "LiteAmp Post", "0.9.1",
     RESONA_LAYOUT_MONO, RESONA_RATE_48000,
     sizeof(State), P_COUNT, kParams, nullptr,
     init, reset, set_param, process, nullptr, nullptr, get_param,

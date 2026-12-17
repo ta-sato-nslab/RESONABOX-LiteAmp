@@ -38,7 +38,9 @@ int main()
     for (int i = 0; i < 480; ++i) input[i] = 0.1f;
     for (int i = 0; i < 31; ++i) process(&st, inputs, outputs, 480);
     apply_param(st, P_MATCH_COMMAND, 3);
-    if (st.match_db[0] < -6.1f || st.match_db[0] > -5.9f || st.match_db[1] != 0) return 2;
+    if (st.match_db[0] != 0 || st.match_db[1] < 5.9f || st.match_db[1] > 6.1f) return 2;
+    apply_param(st, P_MATCH_COMMAND, 6);
+    if (st.match_db[1] != 0 || st.match_db[0] < -6.1f || st.match_db[0] > -5.9f) return 12;
     apply_param(st, P_MATCH_COMMAND, 4);
     if (st.match_db[0] != 0 || st.match_db[1] != 0) return 3;
     apply_param(st, P_MATCH_COMMAND, 1);

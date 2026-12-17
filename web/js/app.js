@@ -1,7 +1,7 @@
 // LiteAmp Utility UI ロジック (USB MIDI / Chrome BLE-MIDI / Demo 対応)
 import {
-  DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC,
-  outputNormToDb, encodeExactParam, encodeGetState, encodeSetSlotMap,
+  DEFAULT_AMP_PALETTE, DEFAULT_CAB_NAMES, EQ_FIELDS, CC, MATCH_PHASES,
+  outputNormToDb, dbToOutputNorm, encodeExactParam, encodeGetState, encodeSetSlotMap,
   encodeSetGlobalEq, encodeRescanModels, encodeCC, decodeLiteAmpSysEx,
 } from './liteamp-midi.js';
 import {
@@ -26,6 +26,7 @@ const app = {
   state: {
     activeCh: 0, muted: false, configBypass: false, eqEnabled: false,
     cab: 1, blockFrames: 64, inLevel: 0, outLevel: 0, cpuPct: 0,
+    matchPhase: 0, matchTargetCh: 1,
     ch: [
       { amp: 5, gateTenths: 0, inputHalf: -16, outNorm: 83, colorPct: 0, delayPct: 15 },
       { amp: 5, gateTenths: 220, inputHalf: 12, outNorm: 80, colorPct: 25, delayPct: 35 },
@@ -47,6 +48,7 @@ const app = {
   refIrLabel: DEFAULT_ROCK_REF.name,
   logLines: [],
   sendTimers: new Map(),
+  matchCtx: null,
 };
 
 function addLog(dir, bytes, note = '') {
@@ -113,8 +115,10 @@ function handleIncomingMidi(bytes) {
   // LiteAmp 状態スナップショット (F0 7D 4C 41 11 ...)
   const snap = decodeLiteAmpSysEx(bytes);
   if (snap) {
+    const prevPhase = app.state.matchPhase ?? 0;
     app.state = snap;
     addLog('RX', bytes, 'STATE_SNAPSHOT');
+    onMatchPhaseUpdate(prevPhase, snap);
     renderAll();
     return;
   }
@@ -146,6 +150,7 @@ async function attachTransport(transport) {
 }
 
 function disconnectDevice() {
+  stopMatchAudioCapture();
   app.bridge?.close();
   app.transport?.close();
   app.bridge = null;
@@ -380,8 +385,159 @@ function renderAll() {
   renderGlobalTab();
 }
 
+function setMatchStatus(text, isWarn = false) {
+  const box = $('matchStatusBox');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.classList.toggle('warn', !!isWarn);
+  box.textContent = text;
+}
+
+async function refreshAudioInputs() {
+  const sel = $('audioInSelect');
+  if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const ins = devs.filter((d) => d.kind === 'audioinput');
+    sel.innerHTML = '';
+    if (!ins.length) {
+      sel.add(new Option('(入力デバイスなし)', ''));
+      return;
+    }
+    ins.forEach((d, idx) => sel.add(new Option(d.label || `オーディオ入力 ${idx + 1}`, d.deviceId)));
+    const hit = ins.find((d) => /resona\s*box/i.test(d.label));
+    if (hit) sel.value = hit.deviceId;
+  } catch {
+    sel.innerHTML = '<option value="">(取得失敗)</option>';
+  }
+}
+
+function stopMatchAudioCapture() {
+  const mc = app.matchCtx;
+  if (!mc) return;
+  if (mc.timer) clearInterval(mc.timer);
+  mc.stream?.getTracks().forEach((t) => t.stop());
+  mc.audioCtx?.close().catch(() => {});
+  app.matchCtx = null;
+}
+
+async function runGainMatch(targetCh) {
+  if (!app.transport) {
+    alert('先に RESONA BOX へ接続してください。');
+    return;
+  }
+  stopMatchAudioCapture();
+  const useUsb = $('matchUseUsbAudio').checked && app.transport.kind !== 'demo';
+  const mc = {
+    targetCh,
+    useUsb: false,
+    energy: [0, 0],
+    samples: [0, 0],
+    audioCtx: null,
+    stream: null,
+    analyser: null,
+    buf: null,
+    timer: null,
+  };
+
+  if (useUsb && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const devId = $('audioInSelect').value;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(devId ? { deviceId: { exact: devId } } : {}),
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      await refreshAudioInputs();
+      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      src.connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      mc.useUsb = true;
+      mc.audioCtx = audioCtx;
+      mc.stream = stream;
+      mc.analyser = analyser;
+      mc.buf = buf;
+      mc.timer = setInterval(() => {
+        const phase = app.state.matchPhase;
+        if (phase !== 2 && phase !== 4) return;
+        const ch = phase === 2 ? 0 : 1;
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        mc.energy[ch] += sum;
+        mc.samples[ch] += buf.length;
+      }, 45);
+    } catch (e) {
+      addLog('WARN', [], `USB Audio 取得不可のため本体トリムのみで実行: ${e.message}`);
+    }
+  }
+
+  app.matchCtx = mc;
+  const label = targetCh === 1 ? 'A基準 → BのOutput調整' : 'B基準 → AのOutput調整';
+  setMatchStatus(`開始 (${label}): 本体の案内どおりに CH A → CH B を演奏してください...`, false);
+  await sendMidi(encodeCC(CC.GAIN_MATCH, targetCh === 1 ? 64 : 127, app.state.global.midiChannel), `MATCH START (${label})`);
+}
+
+async function onMatchPhaseUpdate(prevPhase, snap) {
+  const ph = snap.matchPhase ?? 0;
+  const target = snap.matchTargetCh ?? 1;
+  const targetLabel = target === 1 ? 'CH B' : 'CH A';
+  const refLabel = target === 1 ? 'CH A' : 'CH B';
+
+  if (ph >= 1 && ph <= 4) {
+    $('gainMatchPanel')?.classList.remove('hidden');
+    setMatchStatus(`[${targetLabel} 調整 / ${refLabel} 基準] ${MATCH_PHASES[ph]}`, false);
+    return;
+  }
+
+  if (ph === 5 && prevPhase !== 5) {
+    const mc = app.matchCtx;
+    if (mc && mc.useUsb && mc.samples[0] > 0 && mc.samples[1] > 0) {
+      const meanA = mc.energy[0] / mc.samples[0];
+      const meanB = mc.energy[1] / mc.samples[1];
+      stopMatchAudioCapture();
+      if (meanA > 1e-8 && meanB > 1e-8) {
+        const diffDb = 10 * Math.log10(meanA / meanB);
+        const rawAdjDb = target === 1 ? diffDb : -diffDb;
+        const adjDb = clamp(rawAdjDb, -18.0, 18.0);
+        const curNorm = snap.ch[target].outNorm;
+        const curDb = outputNormToDb(curNorm);
+        const nextNorm = dbToOutputNorm(curDb + adjDb);
+        const nextDb = outputNormToDb(nextNorm);
+
+        await sendMidi(encodeCC(CC.GAIN_MATCH, 1, app.state.global.midiChannel), 'MATCH CLEAR (OUTPUT値へ統合)');
+        await sendMidi(encodeExactParam(target * 6 + 3, nextNorm), `OUTPUT ${targetLabel} -> ${nextDb.toFixed(1)}dB (norm=${nextNorm})`);
+        snap.ch[target].outNorm = nextNorm;
+        setMatchStatus(
+          `完了: ${targetLabel} の OUTPUT 設定値を ${curDb.toFixed(1)} dB → ${nextDb.toFixed(1)} dB (補正 ${adjDb >= 0 ? '+' : ''}${adjDb.toFixed(2)} dB) に調整しました。「本体へ保存」で永続化できます。`,
+          false
+        );
+        return;
+      }
+      setMatchStatus(`USB入力が無音だったため、本体内部トリム補正のみで完了しました（${targetLabel} を ${refLabel} に調整）。`, true);
+      return;
+    }
+    stopMatchAudioCapture();
+    setMatchStatus(`完了: 本体側で ${targetLabel} を ${refLabel} 基準に合わせて調整しました（OUTPUT 設定値自体を変えるには USB オーディオ併用を有効にしてください）。`, false);
+  } else if (ph === 6 && prevPhase !== 6) {
+    stopMatchAudioCapture();
+    setMatchStatus('計測に失敗またはキャンセルされました（入力信号または出力レベルを確認してください）。', true);
+  }
+}
+
 function renderToneTab() {
   const st = app.state;
+  const isMatching = st.matchPhase >= 1 && st.matchPhase <= 4;
+  $('btnMatchBtoA').disabled = isMatching;
+  $('btnMatchAtoB').disabled = isMatching;
+  $('btnMatchCancel').classList.toggle('hidden', !isMatching);
+  $('btnMatchClear').disabled = isMatching;
   $('btnSelectChA').classList.toggle('active', st.activeCh === 0);
   $('btnSelectChB').classList.toggle('active', st.activeCh === 1);
   $('panelCh0').classList.toggle('active-ch', st.activeCh === 0);
@@ -802,8 +958,23 @@ function wireEvents() {
   });
   $('btnCopyAtoB').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 0), 'COPY A->B');
   $('btnCopyBtoA').onclick = () => sendMidi(encodeCC(CC.COPY_TONE, 127), 'COPY B->A');
-  $('btnMatchStart').onclick = () => sendMidi(encodeCC(CC.GAIN_MATCH, 127), 'MATCH START');
-  $('btnMatchClear').onclick = () => sendMidi(encodeCC(CC.GAIN_MATCH, 1), 'MATCH CLEAR');
+  $('btnToggleMatchPanel').onclick = () => {
+    $('gainMatchPanel').classList.toggle('hidden');
+    if (!$('gainMatchPanel').classList.contains('hidden')) refreshAudioInputs();
+  };
+  $('btnMatchClose').onclick = () => $('gainMatchPanel').classList.add('hidden');
+  $('btnRefreshAudio').onclick = refreshAudioInputs;
+  $('btnMatchBtoA').onclick = () => runGainMatch(1); // A基準 → BのOutput調整
+  $('btnMatchAtoB').onclick = () => runGainMatch(0); // B基準 → AのOutput調整
+  $('btnMatchCancel').onclick = () => {
+    stopMatchAudioCapture();
+    sendMidi(encodeCC(CC.GAIN_MATCH, 0), 'MATCH CANCEL');
+  };
+  $('btnMatchClear').onclick = () => {
+    stopMatchAudioCapture();
+    setMatchStatus('本体 Gain Match トリムを解除しました。', false);
+    sendMidi(encodeCC(CC.GAIN_MATCH, 1), 'MATCH CLEAR');
+  };
 
   $('eqEnableChk').onchange = () => sendMidi(encodeExactParam(16, $('eqEnableChk').checked ? 1 : 0), 'EQ ENABLE');
   $('btnEqReset').onclick = async () => {
