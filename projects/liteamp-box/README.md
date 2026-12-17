@@ -39,6 +39,33 @@
 - **Built-in Creator Lab Controller, Web Utility & Full External MIDI Control**:
   Use the embedded **Creator Lab Mobile (Bluetooth MIDI)** / **Web MIDI** controller, the online **Web Utility** at <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/> (USB MIDI / Chrome Bluetooth MIDI for real-time tone & 16-preset editing, NAM/IR slot upload with browser-side IR gain match, and global settings), or any external MIDI foot controller to edit `CH A`/`CH B`, AMP/CAB, all knobs, 16 presets, 4-Band EQ, and Auto Gain Match in real time.
 
+## Amp Models
+
+The entire UI accent color shifts to match each amp model!
+
+- `BuzzHigain`: Higher-gain overdrive sound with a gritty bite.
+- `GreatBasspre`: Bass preamp that preserves your instrument's natural tone.
+- `JetDrive`: Crisp, clear overdrive sound.
+- `JuiceFuzz`: Addictive, characterful fuzz tone.
+- `JuiceHigain`: High-gain tone with a slightly raw, earthy character.
+- `SonicDrive`: Versatile, all-around overdrive sound.
+- `VirtualFuzz`: Smooth, easy-to-use fuzz tone.
+
+## Cabinet Models
+
+- `Rock`: Resonant cab feel with a slightly deeper low-end weight.
+- `Straight`: Transparent, close-miked cabinet sound.
+- `Vintage`: Characterful cab tone with a touch of speaker breakup feel.
+- `OFF`: Bypasses the cabinet IR (for power-amp or external IR setups).
+
+## Tone Controls
+
+- `GATE`: A simple 1-knob noise gate placed before all other processing.
+- `INPUT` (`GAIN`): Input gain driving the amp. Try turning it down—not just up—to explore dynamic clean-up and response.
+- `OUTPUT`: Output volume. Adjust it so the output meter does not `CLIP`.
+- `COLOR`: Quick-mix preset EQ—turn it up to sit back in the mix, or turn it down to stand out.
+- `DELAY`: 1-knob analog-voiced delay (`0%` = OFF) with spillover tails across channel switches.
+
 ## How to Use It
 
 1. **Channel Switching (`CH A` / `CH B`)**: Short-press `FSW` to toggle between `CH A` and `CH B`. A 1-second channel banner pops up on every switch; if both channels use the same amp, `CH B` lights up the banner and hardware LED in **white**.
