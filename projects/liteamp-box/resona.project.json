@@ -5,7 +5,7 @@
   "developer": "n-s-lab.tokyo",
   "api": 1,
   "kind": "app",
-  "description": "2-channel NAM guitar amp simulator Box App. NOTE: Uses device NAM/IR slots (24-30/28-30); back up your Box before replacing models. Features: 16 presets, shared Cab/OFF, CH switch banner, Gate/Pre-EQ/COLOR/Delay/4-Band EQ, Auto Gain Match, MIDI & Mobile/Web Controller.",
+  "description": "2-ch NAM amp sim Box App.<br>NOTE: Uses NAM/IR slots (24-30/28-30); back up before replacing.<br>Features:<br>- 16 presets, 3 original CabIRs<br>- Low-lag CH switch on same amp<br>- Gate/Pre-EQ/COLOR/Delay/4-Band EQ<br>- Auto Gain Match, MIDI & Mobile/Web Controller",
   "sources": [
     "src/app.cpp"
   ]
