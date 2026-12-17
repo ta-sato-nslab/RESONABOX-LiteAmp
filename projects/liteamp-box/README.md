@@ -8,7 +8,7 @@
   Comments like this one are not shown on the page.
 -->
 
-**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`0.9.0`) and **LiteAmp Post** (`0.9.2`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller** as well as full external MIDI support.
+**LiteAmp** is a dual-channel NAM (Neural Amp Modeler) guitar amplifier simulator Box App for **RESONA BOX**. It bundles custom **LiteAmp Pre** (`0.9.0`) and **LiteAmp Post** (`0.9.2`) Sound Modules, allowing you to switch between two independent channels (`CH A` / `CH B`) like a two-channel amp head, and includes a built-in **Creator Lab Mobile (Bluetooth MIDI) / Web MIDI Controller**, full external MIDI support, and a full-featured **Web Utility** hosted on GitHub Pages (<https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>).
 
 ![LiteAmp Main Screen](images/main.png)
 
@@ -36,8 +36,8 @@
   Choose either `CH A` as reference (`MATCH A->B`) or `CH B` as reference (`MATCH B->A`), play the same phrase on both channels, and LiteAmp automatically trims the louder target channel's `OUTPUT` up to 18 dB (`CLEAR` resets compensation).
 - **Live & Studio Utilities**:
   Switch audio block latency (`64` / `128` / `256` frames), choose `CONFIG AUDIO` behavior while menus are open (`MUTE` or `DRY BYPASS`, while USB/Bluetooth backing audio keeps playing), and copy tones between channels (`A -> B` / `B -> A`).
-- **Built-in Creator Lab Controller & Full External MIDI Control**:
-  Use the embedded **Creator Lab Mobile (Bluetooth MIDI)** or **Web MIDI** controller—or any external MIDI foot controller—to adjust `CH A`/`CH B`, AMP/CAB, all knobs, 16 presets, 4-Band EQ, and Auto Gain Match in real time.
+- **Built-in Creator Lab Controller, Web Utility & Full External MIDI Control**:
+  Use the embedded **Creator Lab Mobile (Bluetooth MIDI)** / **Web MIDI** controller, the online **Web Utility** at <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/> (USB MIDI / Chrome Bluetooth MIDI for real-time tone & 16-preset editing, NAM/IR slot upload with browser-side IR gain match, and global settings), or any external MIDI foot controller to edit `CH A`/`CH B`, AMP/CAB, all knobs, 16 presets, 4-Band EQ, and Auto Gain Match in real time.
 
 ## How to Use It
 
@@ -46,7 +46,7 @@
 3. **16 Presets (`P01`–`P16`)**: Long-press `FSW` to open `SETTINGS`, then select `PRESETS` to load, save, or delete any of the 16 2-channel tone slots.
 4. **4-Band Post EQ & Utilities**: In `SETTINGS`, toggle `GLOBAL EQ` or open `EQ SETTINGS` to edit Low / Mid 1 / Mid 2 / High bands, copy tones with `COPY CH`, switch `LATENCY`, or set `CONFIG AUDIO` (`MUTE` / `DRY BYPASS`).
 5. **Auto Gain Match**: Open `SETTINGS > AUTO GAIN MATCH`, choose `MATCH A->B` or `MATCH B->A`, and play the prompt phrases on `CH A` and `CH B`. Select `CLEAR` to remove gain offset.
-6. **Creator Lab Controller / MIDI**: Open the **Control** tab in the LIVTRA Creator Lab mobile app (Bluetooth MIDI) or connect via Web MIDI to edit presets, channels, EQ, and Auto Gain Match remotely.
+6. **Creator Lab Controller / Web Utility / MIDI**: Open the **Control** tab in the LIVTRA Creator Lab mobile app (Bluetooth MIDI), use the online Web Utility at <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/> (USB MIDI / Chrome Bluetooth MIDI—supports 16 presets, NAM/IR swaps with IR gain matching, and global settings; append `?demo=1` to preview without hardware), or connect via Web MIDI to edit tones remotely.
 
 ![CH B Switch Banner (Same-Amp White Accent)](images/channel-switch.png)
 

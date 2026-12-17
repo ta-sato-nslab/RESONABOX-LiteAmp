@@ -2,6 +2,8 @@
 
 NAM ベースのアンプシミュレータ **LiteAmp** を LIVTRA RESONA BOX 向け Box App（`v0.9.3`）として構成したリポジトリです。Resona Lab 標準構成（同梱アルゴリズム＋内蔵 Mobile/Web コントローラ＋Community 用 README/カバー画像）に対応しています。
 
+- **オンライン Web コントロールツール（GitHub Pages）**: <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>（アプリ不要でブラウザからリアルタイム編集・16 プリセット管理・NAM/IR 入替・IR ゲインマッチ・グローバル設定が可能、`?demo=1` で実機なしデモ可）
+
 ## 構成
 
 | パス | 内容 |
@@ -33,9 +35,10 @@ LiteAmp は専用モデルストレージを持たず、**RESONA BOX 本体の N
    - `resona-lab app prepare-install projects/liteamp-box` でプラン生成後、`resona-lab app install-plan` で一括導入（または `scripts/deploy-liteamp.ps1` で PC テスト・プリセット退避・実機導入・照合まで自動実行）。
    - 純正 App に戻す: `scripts/use-factory.ps1`
    - LiteAmp 再起動: `scripts/use-liteamp.ps1`
-4. **スタンドアロン Web ユーティリティ（NAM/IR 入替含む）**:
-   - **ローカル**: `scripts/start-utility.ps1`（`http://localhost:8765/`）
-   - **GitHub Pages (HTTPS)**: `Settings → Pages → Source: GitHub Actions` により [`.github/workflows/pages.yml`](.github/workflows/pages.yml) から `web/` が公開され、ブラウザだけで Web MIDI / Chrome Bluetooth MIDI が動作します（`?demo=1` でデモ動作可）。
+4. **オンライン Web ユーティリティ（NAM/IR 入替含む）**:
+   - **公開 URL（GitHub Pages）**: <https://ta-sato-nslab.github.io/RESONABOX-LiteAmp/>（USB MIDI / Chrome Bluetooth MIDI に対応。インストール不要で全パラメータ・16 プリセット編集、NAM/IR の入れ替えとブラウザ側 IR ゲインマッチ計算、グローバル設定が可能です。実機なし確認は末尾に `?demo=1` を付与）
+   - **ローカル起動**: `scripts/start-utility.ps1`（`http://localhost:8765/`）
+   - **自動デプロイ**: [`.github/workflows/pages.yml`](.github/workflows/pages.yml) により `main` の `web/` 更新に合わせて GitHub Pages へ自動公開されます。
 
 詳細は [projects/liteamp-box/README.md](projects/liteamp-box/README.md)（Community 公開用ドキュメント）、[docs/liteamp-box-spec.md](docs/liteamp-box-spec.md)、[docs/liteamp-midi.md](docs/liteamp-midi.md) を参照してください。`ResonaLab/` 本体と実機バックアップはリポジトリに含みません。
 
